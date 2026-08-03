@@ -1,12 +1,11 @@
 from pydantic import BaseModel
 
 
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
 class ChatRequest(BaseModel):
     question: str
-
-
-class ChatResponse(BaseModel):
-    question: str
-    answer: str
-    sources: list
-    retrieval_time_seconds: float
+    history: list[ChatMessage] = []

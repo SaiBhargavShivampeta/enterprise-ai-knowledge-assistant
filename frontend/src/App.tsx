@@ -66,9 +66,15 @@ function App() {
     setLoading(true);
 
     try {
-      const response = await axios.post(`${API_BASE_URL}/chat`, {
-        question: currentQuestion,
-      });
+      const history = messages.map((msg) => ({
+  role: msg.role,
+  content: msg.content,
+}));
+
+const response = await axios.post(`${API_BASE_URL}/chat`, {
+  question: currentQuestion,
+  history,
+});
 
       setMessages((prev) => [
         ...prev,

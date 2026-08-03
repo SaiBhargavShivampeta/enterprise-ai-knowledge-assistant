@@ -6,15 +6,14 @@ python-multipart
 langchain
 langchain-community
 langchain-openai
+langchain-huggingface
 
 openai
+ollama
 
 faiss-cpu
-
+sentence-transformers
 pypdf
-
 tiktoken
-
 pydantic
-
 numpy
