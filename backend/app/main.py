@@ -1,6 +1,7 @@
 
 import time
 import uuid
+import os
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +23,10 @@ app = FastAPI(
         "live AI response streaming."
     ),
 )
+
+# The API has no authentication yet. Fail closed on explicitly requested remote exposure.
+if os.getenv("ALLOW_UNAUTHENTICATED_REMOTE", "").lower() == "true":
+    raise RuntimeError("Unauthenticated remote access is disabled")
 
 
 # =====================================================

@@ -106,9 +106,10 @@ function App() {
   };
 
   useEffect(() => {
-    void fetchDocuments();
+    const timer = window.setTimeout(() => void fetchDocuments(), 0);
 
     return () => {
+      window.clearTimeout(timer);
       abortControllerRef.current?.abort();
     };
   }, []);

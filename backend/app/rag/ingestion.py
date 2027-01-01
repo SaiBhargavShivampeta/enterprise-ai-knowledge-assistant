@@ -17,6 +17,9 @@ def ingest_documents():
     start_time = time.time()
     documents = []
 
+    DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    VECTORSTORE_DIR.parent.mkdir(parents=True, exist_ok=True)
+
     for file_path in DOCUMENTS_DIR.glob("*.pdf"):
         loader = PyPDFLoader(str(file_path))
         pages = loader.load()
@@ -27,6 +30,10 @@ def ingest_documents():
         documents.extend(pages)
 
     if not documents:
+        # An empty corpus must replace the persisted generation too. Leaving
+        # index.faiss/index.pkl behind makes deleted passages searchable.
+        for index_file in (VECTORSTORE_DIR / "index.faiss", VECTORSTORE_DIR / "index.pkl"):
+            index_file.unlink(missing_ok=True)
         return {
             "message": "No PDF files found",
             "pages": 0,

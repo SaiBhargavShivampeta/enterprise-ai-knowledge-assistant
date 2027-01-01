@@ -1,7 +1,7 @@
 
 import json
 import re
-import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -29,6 +29,8 @@ from app.utils.logger import logger
 
 
 router = APIRouter()
+_corpus_lock = threading.RLock()
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 
 # =====================================================
@@ -78,15 +80,12 @@ def delete_document(filename: str):
     file_path = DOCUMENTS_DIR / safe_filename
 
     if not file_path.is_file():
-        return {
-            "message": "Document not found",
-            "filename": filename,
-        }
+        raise HTTPException(status_code=404, detail="Document not found")
 
-    file_path.unlink()
-
-    result = ingest_documents()
-    refresh_vectorstore()
+    with _corpus_lock:
+        file_path.unlink()
+        result = ingest_documents()
+        refresh_vectorstore()
 
     logger.info(
         "event=document_deleted filename=%s "
@@ -138,10 +137,12 @@ async def upload_document(file: UploadFile = File(...)):
             detail="Filename is required",
         )
 
-    safe_filename = Path(file.filename).name
+    # Treat both POSIX and Windows separators as untrusted path syntax.
+    supplied_name = file.filename.replace("\\", "/")
+    safe_filename = Path(supplied_name).name
 
     if (
-        safe_filename != file.filename
+        safe_filename != supplied_name
         or not safe_filename.lower().endswith(".pdf")
     ):
         raise HTTPException(
@@ -149,13 +150,41 @@ async def upload_document(file: UploadFile = File(...)):
             detail="Only PDF filenames are accepted",
         )
 
-    file_path = DOCUMENTS_DIR / safe_filename
-
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
-    result = ingest_documents()
-    refresh_vectorstore()
+    DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    VECTORSTORE_DIR.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = DOCUMENTS_DIR / (safe_filename + ".uploading")
+    total = 0
+    try:
+        with _corpus_lock, temp_path.open("wb") as buffer:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="PDF exceeds 25 MiB limit")
+                buffer.write(chunk)
+            if total == 0 or not temp_path.read_bytes().startswith(b"%PDF-"):
+                raise HTTPException(status_code=400, detail="Invalid or empty PDF")
+            file_path = DOCUMENTS_DIR / safe_filename
+            # Keep the prior file recoverable until new contents have been checked.
+            previous_path = file_path.with_suffix(file_path.suffix + ".previous")
+            if file_path.exists():
+                file_path.replace(previous_path)
+            temp_path.replace(file_path)
+            try:
+                result = ingest_documents()
+                refresh_vectorstore()
+            except Exception:
+                file_path.unlink(missing_ok=True)
+                if previous_path.exists():
+                    previous_path.replace(file_path)
+                    try:
+                        ingest_documents()
+                        refresh_vectorstore()
+                    except Exception:
+                        logger.exception("event=upload_rollback_index_failed")
+                raise
+            previous_path.unlink(missing_ok=True)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
     logger.info(
         "event=document_uploaded filename=%s "
