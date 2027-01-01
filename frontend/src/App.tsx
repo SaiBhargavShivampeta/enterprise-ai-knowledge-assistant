@@ -384,41 +384,70 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
                             : "Extractive · Source text"}
                     </small>
                   )}
-                  <p>
-                    {t.answer
-                      ? t.answer.split(/(\[S\d+\])/g).map((part, i) => {
-                          const citation = t.sources.find(
-                            (s) => part === "[" + s.source_id + "]",
-                          );
-                          return citation ? (
-                            <button
-                              key={i}
-                              className="cite"
-                              title={
-                                "View " +
-                                citation.source_file +
-                                " page " +
-                                (citation.page + 1)
-                              }
-                              onClick={() => preview(citation)}
-                            >
-                              {part}
-                            </button>
-                          ) : (
-                            part
-                          );
-                        })
-                      : "Searching your documents…"}
-                  </p>
-                  {t.sources.map((s) => (
-                    <button
-                      className="chip"
-                      key={s.source_id}
-                      onClick={() => preview(s)}
+                  <div className="answer-copy">
+                    {(t.answer || "Searching your documents…")
+                      .split(/\n+/)
+                      .map((line, n) => {
+                        if (line === "Overview" || line === "Key points")
+                          return <h3 key={n}>{line}</h3>;
+                        return (
+                          <p key={n}>
+                            {line
+                              .split(/(\[S\d+\])/g)
+                              .map((part, i, pieces) => {
+                                const citation = t.sources.find(
+                                  (s) => part === "[" + s.source_id + "]",
+                                );
+                                if (!citation) {
+                                  const next = pieces[i + 1];
+                                  return next &&
+                                    t.sources.some(
+                                      (s) => next === "[" + s.source_id + "]",
+                                    )
+                                    ? part.trimEnd() + "\u00a0"
+                                    : part;
+                                }
+                                const label =
+                                  "View " +
+                                  citation.source_file +
+                                  " page " +
+                                  (citation.page + 1);
+                                return (
+                                  <button
+                                    key={i}
+                                    className="cite"
+                                    aria-label={part + " " + label}
+                                    title={label}
+                                    onClick={() => preview(citation)}
+                                  >
+                                    {part}
+                                  </button>
+                                );
+                              })}
+                          </p>
+                        );
+                      })}
+                  </div>
+                  {t.sources.length > 0 && (
+                    <div
+                      className="citations"
+                      role="group"
+                      aria-label="Sources"
                     >
-                      [{s.source_id}] · {s.source_file} · p. {s.page + 1}
-                    </button>
-                  ))}
+                      {t.sources.map((s) => (
+                        <button
+                          className="chip"
+                          key={s.source_id}
+                          onClick={() => preview(s)}
+                        >
+                          <strong>[{s.source_id}]</strong>
+                          <span>
+                            {s.source_file} · p. {s.page + 1}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {t.error && (
                     <button onClick={() => ask(t.question)}>Retry</button>
                   )}

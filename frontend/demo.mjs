@@ -113,6 +113,10 @@ try {
       .locator(".answer-mode")
       .filter({ hasText: "Local synthesis" })
       .waitFor();
+    await turn.getByRole("heading", { name: "Overview" }).waitFor();
+    assert(
+      (await turn.locator(".answer-copy").innerText()).includes("\u00a0[S1]"),
+    );
     await turn.locator(".cite").click();
     await p
       .locator("dialog mark")
@@ -133,6 +137,10 @@ try {
   await p.getByText("Ask", { exact: true }).click();
   const both = await ask("Compare Helios and NetApp", "NetApp", []);
   assert.equal(await both.locator(".chip").count(), 2);
+  assert.equal(await both.locator(".cite").count(), 2);
+  assert(
+    await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  );
   await p.getByText("Library", { exact: true }).click();
   p.on("dialog", (d) => d.accept());
   await p.getByTitle("Delete").first().click();

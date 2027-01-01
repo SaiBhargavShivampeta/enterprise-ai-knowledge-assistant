@@ -192,7 +192,8 @@ h2 {
 }
 .chip {
   display: inline-flex;
-  margin: 4px;
+  gap: 8px;
+  padding: 8px 12px;
   background: #e4efe9;
   max-width: 100%;
   text-align: left;
@@ -287,15 +288,45 @@ mark,
   border-radius: 8px;
   padding: 6px;
 }
-.answer-mode, .mode-picker, .cite {
-  font-size: .85rem;
+.answer-mode,
+.mode-picker,
+.cite {
+  font-size: 0.85rem;
   color: #22634e;
   font-weight: 600;
 }
 button.cite {
   display: inline;
   background: #e4efe9;
-  padding: 1px 5px;
+  padding: 2px 6px;
+  margin-inline-end: 2px;
+  white-space: nowrap;
   border-radius: 5px;
   vertical-align: baseline;
+}
+.answer-copy {
+  max-width: 68ch;
+  line-height: 1.8;
+  margin-block: 1rem;
+}
+.answer-copy h3 {
+  font-size: 1rem;
+  margin: 1.25rem 0 0.25rem;
+}
+.answer-copy p {
+  margin: 0.4rem 0 0.85rem;
+}
+.citations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #dbe2db;
+}
+.chip strong {
+  color: #17634e;
+}
+button.cite:hover,
+.chip:hover {
+  background: #cde8dc;
 }
