@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 from app.rag.ingestion import MODEL, encode
+from app.rag.privacy import sensitive
 from app.rag.query import interpret
 from app.store import allowed
 
@@ -112,7 +113,11 @@ def overview_sources(rows, scope):
                 ):
                     continue
                 tokens = set(words(sentence))
-                if len(tokens) >= 2 and 6 <= len(sentence) <= 450:
+                if (
+                    len(tokens) >= 2
+                    and 6 <= len(sentence) <= 450
+                    and not sensitive(sentence)
+                ):
                     frequencies.update(tokens)
                     candidates.append((row, sentence, tokens))
         if not candidates:

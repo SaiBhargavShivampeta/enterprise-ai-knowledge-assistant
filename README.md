@@ -1,6 +1,6 @@
 # Folio · Enterprise AI Knowledge Assistant
 
-Folio is a local pilot for asking questions across access-controlled PDFs. It returns cited passages. It has local accounts and a private library for each contributor. Use synthetic documents until the shared-deployment gates in [implementation evidence](docs/implementation.md) pass.
+Folio is a local pilot for asking questions across access-controlled PDFs. It offers checked local synthesis and cited excerpts. It has local accounts and a private library for each contributor. Use synthetic documents until the shared-deployment gates in [implementation evidence](docs/implementation.md) pass.
 
 [Original audit](docs/enterprise-audit.md) · [Acceptance checklist](docs/roadmap-and-acceptance.md) · [Target design](docs/target-architecture.md) · [Verification results](docs/implementation.md)
 
@@ -25,13 +25,13 @@ Visit [the local workspace](http://127.0.0.1:8000) and sign in as `avery`. Use a
 
 ### Asking about a selected file
 
-In Library, check the box beside a ready PDF and switch to Ask. The selection count appears below the question box. Try “What is this document about?” for a short selection of representative quotes, or “Tell me about Helios” for a specific topic. Each source button opens the original extracted page. For a general overview, select one to five documents. If your library contains exactly one accessible ready document, you can leave the selection empty. When multiple documents are available, select the ones you want summarized.
+In Library, check the box beside a ready PDF and switch to Ask. The selection count appears below the question box. Try “What is this document about?” for a short overview, or “Tell me about Helios” for a specific topic. Each source button opens the original extracted page. For a general overview, select one to five documents. If your library contains exactly one accessible ready document, you can leave the selection empty. When multiple documents are available, select the ones you want summarized.
 
-The upload notice follows the document's status during polling. Allow a few seconds for a completed job to appear. Summaries are extractive and can miss details. A subject-specific question still needs matching evidence.
+The upload notice follows the document's status during polling. Allow a few seconds for a completed job to appear. Summaries use representative passages and can miss details. A subject-specific question still needs matching evidence.
 
 ![Workspace with a cited answer](docs/workspace.png)
 
-Docker serves a static build, SQLite, local keyword retrieval and extractive answers on loopback. The development server, model runtime and PostgreSQL are optional. The original PDFs and FAISS files are outside this database. No automatic import assigns old data to a new account. Confirm ownership and retention before uploading copies. Deletion in Folio removes the active database copy, including vectors. It cannot remove originals elsewhere, old indexes, previously delivered text or backups.
+Docker serves a static build, SQLite, local keyword retrieval and a choice of answer modes on loopback. The development server, model runtime and PostgreSQL are optional. The original PDFs and FAISS files are outside this database. No automatic import assigns old data to a new account. Confirm ownership and retention before uploading copies. Deletion in Folio removes the active database copy, including vectors. It cannot remove originals elsewhere, old indexes, previously delivered text or backups.
 
 ## Windows development
 
@@ -53,7 +53,9 @@ Open the same local address. For UI editing run `npm.cmd --prefix frontend run d
 
 From backend install `-r requirements-semantic.txt` in the same environment. Provision the approved MiniLM model in the local Hugging Face cache before starting. Runtime loads cached files only. Set `$env:SEARCH_MODE="hybrid"` before starting the API to embed **new** documents. Existing lexical records remain searchable. A deployment with embedded records needs that encoder for queries. Leave lexical mode enabled on memory-constrained hosts.
 
-Set `$env:ANSWER_MODE="ollama"` to use an already installed local `llama3.2` at 127.0.0.1:11434 to select quotes. Only selected exact excerpts are rendered. Default extract mode uses deterministic local selection. Model failure is reported to the client. No cloud fallback. Set `$env:ENABLE_AGENT="1"` for the experimental read workflow in [the implementation guide](docs/implementation.md).
+The browser asks for **Local synthesis** by default. To use it, run Ollama locally and pull the free model once with `ollama pull qwen2.5:0.5b`. Folio has no cloud fallback. Choose **Extractive** for immediate quotes without inference. Each answer shows what actually ran. Click an inline citation to see its evidence. See [local setup, benchmarks and limitations](docs/local-synthesis.md).
+
+The API defaults to extraction when `answer_mode` is omitted. Set `$env:ANSWER_MODE="synthesis"` to change this default. The legacy value `ollama` selects the new path. Set `$env:ENABLE_AGENT="1"` for the experimental read workflow in [the implementation guide](docs/implementation.md).
 
 ### PostgreSQL
 

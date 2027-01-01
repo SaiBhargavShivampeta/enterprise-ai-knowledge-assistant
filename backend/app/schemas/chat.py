@@ -13,3 +13,4 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=1200)
     history: list[ChatMessage] = Field(default_factory=list, max_length=6)
     document_ids: list[str] = Field(default_factory=list, max_length=20)
+    answer_mode: Literal["extract", "synthesis"] | None = None

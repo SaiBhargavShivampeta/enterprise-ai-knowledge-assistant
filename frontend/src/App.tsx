@@ -28,6 +28,9 @@ type Source = {
   preview: string;
 };
 type Turn = {
+  mode?: "extract" | "synthesis" | "abstain";
+  fallback?: string;
+  model?: string;
   id: string;
   question: string;
   answer: string;
@@ -121,6 +124,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
   const [turns, update] = useState<Turn[]>([]);
   const [notice, notify] = useState<string | JobNotice>("");
   const [filter, search] = useState("");
+  const [mode, setMode] = useState("synthesis");
   const [scope, select] = useState<string[]>([]);
   const [busy, wait] = useState(false);
   const [events, record] = useState<Audit[]>([]);
@@ -206,7 +210,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
     update((items) => [...items, { id, question, answer: "", sources: [] }]);
     try {
       const res = await call("chat/stream", {
-        ...json({ question, history, document_ids: scope }),
+        ...json({ question, history, document_ids: scope, answer_mode: mode }),
         signal: abort.signal,
       });
       const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
@@ -235,7 +239,14 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
           }
           if (event === "error") throw Error(data.message);
           if (event === "done") {
-            patch({ answer: data.answer, sources: data.sources, done: true });
+            patch({
+              mode: data.answer_mode,
+              model: data.model,
+              fallback: data.fallback_reason,
+              answer: data.answer,
+              sources: data.sources,
+              done: true,
+            });
             done = true;
             break;
           }
@@ -355,14 +366,57 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
               {turns.map((t) => (
                 <article key={t.id}>
                   <h2>{t.question}</h2>
-                  <p>{t.answer || "Searching your documents…"}</p>
+                  {t.mode && (
+                    <small className="answer-mode">
+                      {t.mode === "synthesis"
+                        ? "Local synthesis · " + t.model
+                        : t.mode === "abstain"
+                          ? "Insufficient evidence"
+                          : t.fallback
+                            ? "Extractive fallback · " +
+                              ({
+                                offline: "Ollama unavailable",
+                                unchanged: "Original wording retained",
+                                busy: "Model in use",
+                                length: "Evidence too long",
+                                verification: "Draft did not pass checks",
+                              }[t.fallback] || "Model unavailable")
+                            : "Extractive · Source text"}
+                    </small>
+                  )}
+                  <p>
+                    {t.answer
+                      ? t.answer.split(/(\[S\d+\])/g).map((part, i) => {
+                          const citation = t.sources.find(
+                            (s) => part === "[" + s.source_id + "]",
+                          );
+                          return citation ? (
+                            <button
+                              key={i}
+                              className="cite"
+                              title={
+                                "View " +
+                                citation.source_file +
+                                " page " +
+                                (citation.page + 1)
+                              }
+                              onClick={() => preview(citation)}
+                            >
+                              {part}
+                            </button>
+                          ) : (
+                            part
+                          );
+                        })
+                      : "Searching your documents…"}
+                  </p>
                   {t.sources.map((s) => (
                     <button
                       className="chip"
                       key={s.source_id}
                       onClick={() => preview(s)}
                     >
-                      {s.source_id} · {s.source_file} · p. {s.page + 1}
+                      [{s.source_id}] · {s.source_file} · p. {s.page + 1}
                     </button>
                   ))}
                   {t.error && (
@@ -370,6 +424,17 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
                   )}
                 </article>
               ))}
+              <label className="mode-picker">
+                Answer mode
+                <select
+                  value={mode}
+                  disabled={busy}
+                  onChange={(e) => setMode(e.target.value)}
+                >
+                  <option value="synthesis">Local synthesis · Qwen</option>
+                  <option value="extract">Extractive · Fast</option>
+                </select>
+              </label>
               <form
                 className="composer"
                 onSubmit={(e) => {
@@ -534,7 +599,17 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
         </button>
         <h2>{source?.title}</h2>
         {source?.text.map((t, i) => (
-          <p key={i}>{t === source.quote ? <mark>{t}</mark> : t}</p>
+          <p key={i}>
+            {source.quote && t.includes(source.quote) ? (
+              <>
+                {t.slice(0, t.indexOf(source.quote))}
+                <mark>{source.quote}</mark>
+                {t.slice(t.indexOf(source.quote) + source.quote.length)}
+              </>
+            ) : (
+              t
+            )}
+          </p>
         ))}
       </dialog>
     </div>

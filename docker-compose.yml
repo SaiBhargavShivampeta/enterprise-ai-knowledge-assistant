@@ -1,5 +1,7 @@
 services:
   workspace:
+    environment:
+      CONTAINER_OLLAMA: "1"
     build:
       context: .
       dockerfile: backend/Dockerfile

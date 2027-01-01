@@ -16,6 +16,9 @@ try {
   await p.getByText("Sign in", { exact: true }).click();
   await p.locator("[type=file]").setInputFiles(fixture);
   await p.getByText("1 ready").waitFor({ state: "attached" });
+  const mode = p.getByLabel("Answer mode");
+  assert.equal(await mode.inputValue(), "synthesis");
+  await mode.selectOption("extract");
   let release;
   const gate = new Promise((resolve) => (release = resolve));
   let started;
@@ -102,6 +105,22 @@ try {
     await turn.getByText(/Assignment 3.pdf · p. 1/).click();
     await p.locator("dialog mark").filter({ hasText: "NetApp" }).waitFor();
     await p.getByTitle("Close").click();
+  }
+  if (process.env.LIVE_MODEL === "1") {
+    await mode.selectOption("synthesis");
+    const turn = await ask("Summarize this document", "data protection", [id]);
+    await turn
+      .locator(".answer-mode")
+      .filter({ hasText: "Local synthesis" })
+      .waitFor();
+    await turn.locator(".cite").click();
+    await p
+      .locator("dialog mark")
+      .filter({ hasText: "cloud storage" })
+      .waitFor();
+    await p.getByTitle("Close").click();
+    await turn.screenshot({ path: "../docs/synthesis.png" });
+    await mode.selectOption("extract");
   }
   const absent = await ask(
     "What is the Helios retention period?",

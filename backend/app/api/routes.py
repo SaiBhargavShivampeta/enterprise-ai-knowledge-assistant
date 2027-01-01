@@ -10,7 +10,7 @@ from fastapi.security import HTTPBearer
 from pydantic import BaseModel, Field
 
 from app import agent
-from app.rag import generator, ingestion, retriever
+from app.rag import generator, ingestion, retriever, synthesis
 from app.schemas.chat import ChatRequest
 from app.store import allowed, audit, fingerprint, identity, login_user, visible
 
@@ -228,6 +228,10 @@ def pipeline(db, user, token, body, trace_id):
         check_access(db, token, sources)
         choices = generator.select(body.question, sources)
         answer, cited = generator.validate(body.question, sources, choices)
+        answer, cited, mode, reason = synthesis.compose(
+            body.question, sources, answer, cited, body.answer_mode
+        )
+        stats.update(answer_mode=mode, fallback=reason)
         for offset in range(0, len(answer), 128):
             check_access(db, token, sources)
             yield "token", {"text": answer[offset : offset + 128]}
@@ -241,6 +245,9 @@ def pipeline(db, user, token, body, trace_id):
                 question=body.question,
                 answer=answer,
                 sources=cited,
+                answer_mode=mode,
+                fallback_reason=reason,
+                model=synthesis.MODEL if mode == "synthesis" else None,
                 retrieval_time_seconds=retrieved - start,
                 generation_time_seconds=end - retrieved,
                 total_time_seconds=end - start,
