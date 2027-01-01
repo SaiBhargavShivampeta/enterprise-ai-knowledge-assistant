@@ -1,141 +1,100 @@
-
+import json
+import logging
 import time
 import uuid
-import os
+from collections import deque
+from contextlib import asynccontextmanager
+from pathlib import Path
+from threading import Event, Thread
 
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.routes import router
-from app.utils.logger import logger
+from app.rag.ingestion import MAX_BYTES, worker
+from app.store import Database
+
+log = logging.getLogger("uvicorn.error")
 
 
-# =====================================================
-# FASTAPI APPLICATION
-# =====================================================
+def create_app(target=None, run_worker=True):
+    @asynccontextmanager
+    async def lifespan(app):
+        app.state.db = Database(target)
+        stop = Event()
+        thread = Thread(target=worker, args=(app.state.db, stop), daemon=True)
+        if run_worker:
+            thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            if run_worker:
+                thread.join(timeout=2)
 
-app = FastAPI(
-    title="Enterprise AI Knowledge Assistant",
-    version="1.0.0",
-    description=(
-        "Enterprise RAG application with FAISS, "
-        "Ollama, document processing, and "
-        "live AI response streaming."
-    ),
-)
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
+    )
+    logins = deque()
 
-# The API has no authentication yet. Fail closed on explicitly requested remote exposure.
-if os.getenv("ALLOW_UNAUTHENTICATED_REMOTE", "").lower() == "true":
-    raise RuntimeError("Unauthenticated remote access is disabled")
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request, exc):
+        return JSONResponse({"detail": "Invalid request fields"}, 422)
 
-
-# =====================================================
-# CORS CONFIGURATION
-# =====================================================
-
-# Allow our local React development servers.
-# Keep this restricted to trusted origins.
-
-ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:5174",
-    "http://127.0.0.1:5175",
-]
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-    expose_headers=["X-Request-ID"],
-)
-
-
-# =====================================================
-# REQUEST TRACING AND LOGGING
-# =====================================================
-
-@app.middleware("http")
-async def request_tracing_middleware(
-    request: Request,
-    call_next,
-):
-    request_id = str(uuid.uuid4())
-    start_time = time.perf_counter()
-
-    try:
-        response = await call_next(request)
-
-        duration = round(
-            time.perf_counter() - start_time,
-            3,
+    @app.middleware("http")
+    async def trace(request: Request, call_next):
+        key = uuid.uuid4().hex
+        start = time.monotonic()
+        path = request.url.path
+        try:
+            limit = MAX_BYTES + 65536 if path == "/api/upload" else 160000
+            length = request.headers.get("content-length", "0")
+            while logins and logins[0] < start - 60:
+                logins.popleft()
+            if request.method in ("PUT", "POST") and (
+                "content-length" not in request.headers
+                or "transfer-encoding" in request.headers
+            ):
+                response = JSONResponse({"detail": "Content length required"}, 411)
+            elif not length.isdecimal() or int(length) > limit:
+                response = JSONResponse({"detail": "Request too large"}, 413)
+            elif path.rstrip("/") == "/api/login" and len(logins) >= 15:
+                response = JSONResponse({"detail": "Try again later"}, 429)
+            else:
+                if path.rstrip("/") == "/api/login":
+                    logins.append(start)
+                response = await call_next(request)
+        except Exception:
+            response = JSONResponse({"detail": "Service unavailable"}, 503)
+        response.headers.update(
+            {
+                "X-Request-ID": key,
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+            }
         )
-
-        response.headers["X-Request-ID"] = request_id
-
-        logger.info(
-            (
-                "event=http_request "
-                "request_id=%s "
-                "method=%s "
-                "path=%s "
-                "status=%s "
-                "duration_seconds=%s"
-            ),
-            request_id,
-            request.method,
-            request.url.path,
-            response.status_code,
-            duration,
+        log.info(
+            json.dumps(
+                dict(
+                    request_id=key,
+                    operation=getattr(request.scope.get("route"), "name", "static"),
+                    status=response.status_code,
+                    headers_ms=round(1000 * (time.monotonic() - start), 2),
+                )
+            )
         )
-
         return response
 
-    except Exception:
-        duration = round(
-            time.perf_counter() - start_time,
-            3,
-        )
-
-        logger.exception(
-            (
-                "event=http_error "
-                "request_id=%s "
-                "method=%s "
-                "path=%s "
-                "duration_seconds=%s"
-            ),
-            request_id,
-            request.method,
-            request.url.path,
-            duration,
-        )
-
-        raise
+    app.include_router(router, prefix="/api")
+    dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    if dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist, html=True))
+    return app
 
 
-# =====================================================
-# API ROUTES
-# =====================================================
-
-app.include_router(
-    router,
-    prefix="/api",
-)
-
-
-# =====================================================
-# ROOT ENDPOINT
-# =====================================================
-
-@app.get("/")
-def root():
-    return {
-        "message": "Enterprise AI Knowledge Assistant API",
-        "version": "1.0.0",
-        "streaming_enabled": True,
-    }
+app = create_app()

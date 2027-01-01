@@ -1,571 +1,260 @@
-
 import json
-import re
-import threading
+import os
 import time
-from pathlib import Path
+from threading import BoundedSemaphore
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPBearer
+from pydantic import BaseModel, Field
 
-from app.core.config import (
-    DOCUMENTS_DIR,
-    EMBEDDING_MODEL_NAME,
-    LLM_MODEL_NAME,
-    VECTORSTORE_DIR,
-)
-from app.rag.generator import (
-    NOT_FOUND_MESSAGE,
-    generate_answer,
-    stream_answer,
-)
-from app.rag.ingestion import ingest_documents
-from app.rag.retriever import (
-    refresh_vectorstore,
-    retrieve_context,
-)
+from app.rag import generator, ingestion, retriever
 from app.schemas.chat import ChatRequest
-from app.utils.logger import logger
-
+from app.store import allowed, audit, fingerprint, identity, login_user, visible
 
 router = APIRouter()
-_corpus_lock = threading.RLock()
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+bearer = HTTPBearer(auto_error=False)
+slots = BoundedSemaphore(3)
 
 
-# =====================================================
-# HEALTH CHECK
-# =====================================================
+class Login(BaseModel):
+    login: str = Field(max_length=96)
+    password: str = Field(max_length=256)
+
+
+def db_for(request: Request):
+    return request.app.state.db
+
+
+def principal(request: Request, auth=Depends(bearer)):
+    if not auth:
+        raise HTTPException(401, "Authentication required")
+    request.state.token = auth.credentials
+    return identity(db_for(request), auth.credentials)
+
+
+DB = Depends(db_for)
+USER = Depends(principal)
+
 
 @router.get("/health")
-def health_check():
+def health():
     return {"status": "ok"}
 
 
-# =====================================================
-# LIST DOCUMENTS
-# =====================================================
+@router.get("/ready")
+def ready(db=DB):
+    with db.transaction() as q:
+        q("SELECT 1 FROM docs LIMIT 1")
+    return {"database": "ok"}
+
+
+@router.post("/login")
+def login(body: Login, db=DB):
+    return login_user(db, body.login, body.password)
+
+
+@router.post("/logout")
+def logout(request: Request, user=USER, db=DB):
+    with db.transaction() as q:
+        q("DELETE FROM sessions WHERE digest=?", (fingerprint(request.state.token),))
+    return {"signed_out": True}
+
 
 @router.get("/documents")
-def list_documents():
-    documents = []
-
-    for file_path in DOCUMENTS_DIR.glob("*.pdf"):
-        documents.append(
-            {
-                "filename": file_path.name,
-                "size_kb": round(
-                    file_path.stat().st_size / 1024, 2
-                ),
-            }
-        )
-
-    return {"documents": documents}
-
-
-# =====================================================
-# DELETE DOCUMENT
-# =====================================================
-
-@router.delete("/documents/{filename}")
-def delete_document(filename: str):
-    safe_filename = Path(filename).name
-
-    if safe_filename != filename:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid filename",
-        )
-
-    file_path = DOCUMENTS_DIR / safe_filename
-
-    if not file_path.is_file():
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    with _corpus_lock:
-        file_path.unlink()
-        result = ingest_documents()
-        refresh_vectorstore()
-
-    logger.info(
-        "event=document_deleted filename=%s "
-        "pages=%s chunks=%s time_seconds=%s",
-        filename,
-        result.get("pages", 0),
-        result.get("chunks", 0),
-        result.get("time_seconds", 0),
-    )
-
-    return {
-        "message": "Document deleted and index rebuilt",
-        "filename": filename,
-        "indexing": result,
-    }
-
-
-# =====================================================
-# METRICS
-# =====================================================
-
-@router.get("/metrics")
-def get_metrics():
-    documents = list(DOCUMENTS_DIR.glob("*.pdf"))
-
-    index_exists = (
-        (VECTORSTORE_DIR / "index.faiss").exists()
-        and (VECTORSTORE_DIR / "index.pkl").exists()
-    )
-
-    return {
-        "documents_indexed": len(documents),
-        "embedding_model": EMBEDDING_MODEL_NAME,
-        "llm_model": LLM_MODEL_NAME,
-        "vector_database": "FAISS",
-        "index_available": index_exists,
-    }
-
-
-# =====================================================
-# UPLOAD DOCUMENT
-# =====================================================
-
-@router.post("/upload")
-async def upload_document(file: UploadFile = File(...)):
-    if not file.filename:
-        raise HTTPException(
-            status_code=400,
-            detail="Filename is required",
-        )
-
-    # Treat both POSIX and Windows separators as untrusted path syntax.
-    supplied_name = file.filename.replace("\\", "/")
-    safe_filename = Path(supplied_name).name
-
-    if (
-        safe_filename != supplied_name
-        or not safe_filename.lower().endswith(".pdf")
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF filenames are accepted",
-        )
-
-    DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
-    VECTORSTORE_DIR.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = DOCUMENTS_DIR / (safe_filename + ".uploading")
-    total = 0
-    try:
-        with _corpus_lock, temp_path.open("wb") as buffer:
-            while chunk := await file.read(1024 * 1024):
-                total += len(chunk)
-                if total > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="PDF exceeds 25 MiB limit")
-                buffer.write(chunk)
-            if total == 0 or not temp_path.read_bytes().startswith(b"%PDF-"):
-                raise HTTPException(status_code=400, detail="Invalid or empty PDF")
-            file_path = DOCUMENTS_DIR / safe_filename
-            # Keep the prior file recoverable until new contents have been checked.
-            previous_path = file_path.with_suffix(file_path.suffix + ".previous")
-            if file_path.exists():
-                file_path.replace(previous_path)
-            temp_path.replace(file_path)
-            try:
-                result = ingest_documents()
-                refresh_vectorstore()
-            except Exception:
-                file_path.unlink(missing_ok=True)
-                if previous_path.exists():
-                    previous_path.replace(file_path)
-                    try:
-                        ingest_documents()
-                        refresh_vectorstore()
-                    except Exception:
-                        logger.exception("event=upload_rollback_index_failed")
-                raise
-            previous_path.unlink(missing_ok=True)
-    finally:
-        temp_path.unlink(missing_ok=True)
-
-    logger.info(
-        "event=document_uploaded filename=%s "
-        "pages=%s chunks=%s time_seconds=%s",
-        safe_filename,
-        result.get("pages", 0),
-        result.get("chunks", 0),
-        result.get("time_seconds", 0),
-    )
-
-    return {
-        "message": "File uploaded successfully",
-        "filename": safe_filename,
-        "indexing": result,
-    }
-
-
-# =====================================================
-# CITATION HELPERS
-# =====================================================
-
-def prepare_cited_context(retrieved):
-    """
-    Assign source identifiers [S1], [S2], etc.
-    to retrieved document chunks.
-
-    The retriever returns context and sources
-    in matching order.
-    """
-    sources = retrieved.get("sources", [])
-    raw_context = retrieved.get("context", "")
-
-    if not sources or not raw_context.strip():
-        return "", {}
-
-    chunks = raw_context.split("\n\n---\n\n")
-
-    if len(chunks) != len(sources):
-        raise ValueError(
-            "Retrieved context and source count do not match."
-        )
-
-    context_parts = []
-    source_map = {}
-
-    for index, (chunk, source) in enumerate(
-        zip(chunks, sources),
-        start=1,
-    ):
-        source_id = f"S{index}"
-
-        context_parts.append(
-            f"[{source_id}]\n{chunk}"
-        )
-
-        source_map[source_id] = source
-
-    return (
-        "\n\n---\n\n".join(context_parts),
-        source_map,
-    )
-
-
-def extract_cited_sources(answer, source_map):
-    """
-    Return only retrieved document chunks
-    explicitly cited in the generated answer.
-    """
-    cited_ids = re.findall(
-        r"\[S(\d+)\]",
-        answer,
-        flags=re.IGNORECASE,
-    )
-
-    filtered_sources = []
-    seen_ids = set()
-
-    for number in cited_ids:
-        source_id = f"S{int(number)}"
-
-        if source_id in seen_ids:
-            continue
-
-        if source_id not in source_map:
-            continue
-
-        seen_ids.add(source_id)
-
-        source = source_map[source_id].copy()
-        source["source_id"] = source_id
-
-        filtered_sources.append(source)
-
-    return filtered_sources
-
-
-# =====================================================
-# ORIGINAL NON-STREAMING CHAT
-# =====================================================
-
-@router.post("/chat")
-def chat(request: ChatRequest):
-    start_time = time.perf_counter()
-
-    try:
-        retrieved = retrieve_context(request.question)
-
-        context, source_map = prepare_cited_context(
-            retrieved
-        )
-
-        generation_start = time.perf_counter()
-
-        answer = generate_answer(
-            question=request.question,
-            context=context,
-            history=request.history,
-        )
-
-        generation_time = round(
-            time.perf_counter() - generation_start,
-            3,
-        )
-
-        if answer.strip() == NOT_FOUND_MESSAGE:
-            filtered_sources = []
-        else:
-            filtered_sources = extract_cited_sources(
-                answer,
-                source_map,
-            )
-
-        total_time = round(
-            time.perf_counter() - start_time,
-            3,
-        )
-
-        source_files = list(
-            {
-                source["source_file"]
-                for source in filtered_sources
-            }
-        )
-
-        logger.info(
-            (
-                "event=chat_success question=%r "
-                "retrieval_seconds=%s "
-                "generation_seconds=%s "
-                "total_seconds=%s "
-                "chunks_retrieved=%s "
-                "chunks_cited=%s "
-                "documents=%s model=%s"
-            ),
-            request.question,
-            retrieved["retrieval_time_seconds"],
-            generation_time,
-            total_time,
-            len(retrieved["sources"]),
-            len(filtered_sources),
-            source_files,
-            LLM_MODEL_NAME,
-        )
-
-        if (
-            answer != NOT_FOUND_MESSAGE
-            and not filtered_sources
-        ):
-            logger.warning(
-                "event=chat_missing_valid_citations "
-                "question=%r",
-                request.question,
-            )
-
+def documents(user=USER, db=DB):
+    with db.transaction() as q:
         return {
-            "question": request.question,
-            "answer": answer,
-            "sources": filtered_sources,
-            "retrieval_time_seconds": retrieved[
-                "retrieval_time_seconds"
-            ],
-            "generation_time_seconds": generation_time,
-            "total_time_seconds": total_time,
+            "documents": [
+                dict(d, size_kb=round(d["size"] / 1024, 2)) for d in visible(q, user)
+            ]
         }
 
-    except Exception:
-        total_time = round(
-            time.perf_counter() - start_time,
-            3,
+
+@router.get("/metrics")
+def metrics(user=USER, db=DB):
+    with db.transaction() as q:
+        docs = visible(q, user)
+        count = sum(d["state"] == "ready" for d in docs)
+        return dict(
+            documents_indexed=count,
+            index_available=bool(count),
+            vector_database="pgvector" if db.pg else "SQLite",
+            llm_model=os.getenv("ANSWER_MODE", "extract"),
+            jobs=len(docs) - count,
         )
 
-        logger.exception(
-            "event=chat_error question=%r "
-            "total_seconds=%s",
-            request.question,
-            total_time,
+
+@router.post("/upload")
+def upload(file: UploadFile = File(...), background: bool = False, user=USER, db=DB):
+    if not slots.acquire(False):
+        raise HTTPException(429, "Service busy")
+    try:
+        model = ingestion.MODEL if os.getenv("SEARCH_MODE") == "hybrid" else "lexical"
+        key = ingestion.enqueue(
+            db,
+            user,
+            file.filename,
+            file.file.read(ingestion.MAX_BYTES + 1),
+            model,
+            background,
         )
-
-        raise
-
-
-# =====================================================
-# SERVER-SENT EVENTS FORMATTER
-# =====================================================
-
-def make_stream_event(event_type, data):
-    """
-    Format data as a Server-Sent Event.
-    """
-    payload = json.dumps(
-        data,
-        ensure_ascii=False,
-    )
-
-    return (
-        f"event: {event_type}\n"
-        f"data: {payload}\n\n"
-    )
+        if background:
+            return dict(id=key, state="queued")
+        result = ingestion.process(db, key)
+        if not result:
+            raise HTTPException(409, "Check document status")
+        return dict(filename=file.filename, id=key, indexing=result, state="ready")
+    finally:
+        slots.release()
 
 
-# =====================================================
-# LIVE AI RESPONSE STREAMING
-# =====================================================
+def owned(q, user, key, legacy=False):
+    if user["role"] not in ("contributor", "steward"):
+        raise HTTPException(403, "Write permission required")
+    field = "canonical" if legacy else "id"
+    doc = q(
+        f"SELECT id FROM docs WHERE {field}=? AND tenant=? AND owner=?",
+        (key.casefold() if legacy else key, user["tenant"], user["login"]),
+    ).fetchone()
+    if not doc:
+        raise HTTPException(404, "Document unavailable")
+    return doc["id"]
+
+
+@router.delete("/documents/{filename}")
+def delete(filename: str, user=USER, db=DB):
+    with db.transaction() as q:
+        key = owned(q, user, filename, True)
+        if not q("DELETE FROM docs WHERE id=?", (key,)).rowcount:
+            raise HTTPException(404, "Document unavailable")
+        audit(q, user, "delete", key)
+    return dict(message="Document deleted", filename=filename)
+
+
+@router.post("/library/{key}/retry")
+def retry(key: str, user=USER, db=DB):
+    with db.transaction() as q:
+        owned(q, user, key)
+        if not q(
+            "UPDATE docs SET state='queued',attempts=0 WHERE id=? AND state='failed'",
+            (key,),
+        ).rowcount:
+            raise HTTPException(409, "Cannot retry this document")
+    return dict(state="queued")
+
+
+class Grant(BaseModel):
+    login: str
+    allow: bool
+
+
+@router.put("/library/{key}/access")
+def access(key: str, grant: Grant, user=USER, db=DB):
+    if user["role"] != "steward":
+        raise HTTPException(403, "Steward required")
+    with db.transaction() as q:
+        owned(q, user, key)
+        args = (user["tenant"], key, grant.login)
+        if not q(
+            "SELECT 1 FROM members WHERE tenant=? AND login=? AND role!='operator'",
+            (user["tenant"], grant.login),
+        ).fetchone():
+            raise HTTPException(404, "Member unavailable")
+        if grant.allow:
+            q("INSERT INTO grants VALUES(?,?,?) ON CONFLICT DO NOTHING", args)
+        else:
+            q("DELETE FROM grants WHERE tenant=? AND doc=? AND login=?", args)
+        audit(q, user, "grant" if grant.allow else "revoke", key)
+    return dict(granted=grant.allow)
+
+
+@router.get("/library/{key}/pages/{page}")
+def page_text(key: str, page: int, user=USER, db=DB):
+    where, args = allowed(user)
+    with db.transaction() as q:
+        rows = q(
+            f"""SELECT passage FROM chunks JOIN docs d ON doc=d.id WHERE d.id=? AND page=?
+        AND d.state='ready' AND {where} ORDER BY ordinal""",
+            (key, page, *args),
+        ).fetchall()
+        if not rows:
+            raise HTTPException(404, "Page unavailable")
+        return {"passages": [r["passage"] for r in rows]}
+
+
+@router.get("/admin/events")
+def events(user=USER, db=DB):
+    if user["role"] not in ("operator", "steward"):
+        raise HTTPException(403, "Administrative access required")
+    with db.transaction() as q:
+        return [
+            dict(r)
+            for r in q(
+                "SELECT actor,action,happened,resource FROM events WHERE tenant=? ORDER BY happened DESC LIMIT 50",
+                (user["tenant"],),
+            )
+        ]
+
+
+def check_access(db, token, sources):
+    user = identity(db, token)
+    with db.transaction() as q:
+        ids = {d["id"] for d in visible(q, user) if d["state"] == "ready"}
+        if any(s["document_id"] not in ids for s in sources):
+            raise HTTPException(403, "Access changed")
+
+
+def pipeline(db, user, token, body):
+    start = time.perf_counter()
+    if not slots.acquire(False):
+        raise HTTPException(429, "Service busy")
+    try:
+        sources = retriever.search(db, user, body)
+        retrieved = time.perf_counter()
+        yield (
+            "retrieval",
+            dict(
+                retrieval_time_seconds=retrieved - start, chunks_retrieved=len(sources)
+            ),
+        )
+        check_access(db, token, sources)
+        choices = generator.select(body.question, sources)
+        answer, cited = generator.validate(body.question, sources, choices)
+        for offset in range(0, len(answer), 128):
+            check_access(db, token, sources)
+            yield "token", {"text": answer[offset : offset + 128]}
+        check_access(db, token, sources)
+        end = time.perf_counter()
+        yield (
+            "done",
+            dict(
+                question=body.question,
+                answer=answer,
+                sources=cited,
+                retrieval_time_seconds=retrieved - start,
+                generation_time_seconds=end - retrieved,
+                total_time_seconds=end - start,
+            ),
+        )
+    finally:
+        slots.release()
+
+
+@router.post("/chat")
+def chat(body: ChatRequest, request: Request, user=USER, db=DB):
+    return list(pipeline(db, user, request.state.token, body))[-1][1]
+
 
 @router.post("/chat/stream")
-def stream_chat(request: ChatRequest):
-    """
-    Stream AI-generated text to React.
-
-    Events:
-    retrieval - Document retrieval completed
-    token     - Newly generated text
-    done      - Final answer and source information
-    error     - Streaming request failed
-    """
-
-    def event_generator():
-        start_time = time.perf_counter()
-
+def stream(body: ChatRequest, request: Request, user=USER, db=DB):
+    def frames():
         try:
-            # STEP 1: RETRIEVE DOCUMENT CONTEXT
-
-            retrieved = retrieve_context(
-                request.question
-            )
-
-            context, source_map = prepare_cited_context(
-                retrieved
-            )
-
-            yield make_stream_event(
-                "retrieval",
-                {
-                    "retrieval_time_seconds": retrieved[
-                        "retrieval_time_seconds"
-                    ],
-                    "chunks_retrieved": len(
-                        retrieved["sources"]
-                    ),
-                },
-            )
-
-            # STEP 2: STREAM THE LLM RESPONSE
-
-            generation_start = time.perf_counter()
-            answer_parts = []
-
-            for token in stream_answer(
-                question=request.question,
-                context=context,
-                history=request.history,
-            ):
-                answer_parts.append(token)
-
-                yield make_stream_event(
-                    "token",
-                    {
-                        "text": token,
-                    },
-                )
-
-            answer = "".join(answer_parts).strip()
-
-            generation_time = round(
-                time.perf_counter() - generation_start,
-                3,
-            )
-
-            # STEP 3: FILTER CITED SOURCES
-
-            if answer == NOT_FOUND_MESSAGE:
-                filtered_sources = []
-            else:
-                filtered_sources = extract_cited_sources(
-                    answer,
-                    source_map,
-                )
-
-            if (
-                answer != NOT_FOUND_MESSAGE
-                and not filtered_sources
-            ):
-                logger.warning(
-                    "event=chat_stream_missing_citations "
-                    "question=%r",
-                    request.question,
-                )
-
-            # STEP 4: RECORD PERFORMANCE
-
-            total_time = round(
-                time.perf_counter() - start_time,
-                3,
-            )
-
-            source_files = list(
-                {
-                    source["source_file"]
-                    for source in filtered_sources
-                }
-            )
-
-            logger.info(
-                (
-                    "event=chat_stream_success "
-                    "question=%r "
-                    "retrieval_seconds=%s "
-                    "generation_seconds=%s "
-                    "total_seconds=%s "
-                    "chunks_retrieved=%s "
-                    "chunks_cited=%s "
-                    "documents=%s model=%s"
-                ),
-                request.question,
-                retrieved["retrieval_time_seconds"],
-                generation_time,
-                total_time,
-                len(retrieved["sources"]),
-                len(filtered_sources),
-                source_files,
-                LLM_MODEL_NAME,
-            )
-
-            # STEP 5: SEND FINAL RESPONSE
-
-            yield make_stream_event(
-                "done",
-                {
-                    "question": request.question,
-                    "answer": answer,
-                    "sources": filtered_sources,
-                    "retrieval_time_seconds": retrieved[
-                        "retrieval_time_seconds"
-                    ],
-                    "generation_time_seconds": generation_time,
-                    "total_time_seconds": total_time,
-                },
-            )
-
+            for kind, data in pipeline(db, user, request.state.token, body):
+                yield f"event: {kind}\ndata: {json.dumps(data)}\n\n"
         except Exception:
-            logger.exception(
-                "event=chat_stream_error "
-                "question=%r",
-                request.question,
-            )
-
-            yield make_stream_event(
-                "error",
-                {
-                    "message": (
-                        "AI streaming failed. "
-                        "Check the FastAPI terminal."
-                    ),
-                },
-            )
+            yield 'event: error\ndata: {"message":"Answer unavailable. Refresh and retry."}\n\n'
 
     return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
+        frames(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"}
     )
