@@ -1,81 +1,89 @@
 # Folio · Enterprise AI Knowledge Assistant
 
-Folio is a local pilot for asking questions across access-controlled PDFs. It offers checked local synthesis and cited excerpts. It has local accounts and a private library for each contributor. Use synthetic documents until the shared-deployment gates in [implementation evidence](docs/implementation.md) pass.
+Ask questions across private PDF libraries, compare documents and inspect the passages behind each answer. Folio runs locally with FastAPI, React and SQLite. Optional PostgreSQL, pgvector and Ollama support larger experiments.
 
-[Original audit](docs/enterprise-audit.md) · [Acceptance checklist](docs/roadmap-and-acceptance.md) · [Target design](docs/target-architecture.md) · [Verification results](docs/implementation.md)
+**Release status · Local pilot**
 
-## Start with Docker
+Use synthetic data on a trusted machine. Shared deployment remains blocked by the [security and release review](docs/release-validation.md#security-review).
 
-If this checkout already has the verification container on port 8000, use `docker compose -p folioverify exec workspace python -m app.store Research avery steward` to create your first account there. That project has its own private volume. Use `docker compose -p folioverify stop` before starting a different project on the same port.
+[Runbook](docs/runbook.md) · [Measured results](docs/release-validation.md) · [Original audit](docs/enterprise-audit.md) · [Acceptance checklist](docs/roadmap-and-acceptance.md)
 
-From the repository root in PowerShell, with Docker Desktop running, run the following commands. The second asks for a new password of at least 14 characters. Input is hidden.
+![Folio showing a cited retention answer, two ready documents and an answer mode selector](docs/workspace.png)
+
+## Run a local demo
+
+Start Docker Desktop. Run the following from the repository root in PowerShell for a **new** workspace. The account command asks for a password of at least 14 characters without displaying it.
 
 ```powershell
-docker compose up --build -d --wait
+docker compose up --build --wait -d
 docker compose exec workspace python -m app.store Research avery steward
+Invoke-RestMethod http://127.0.0.1:8000/api/ready
 ```
 
-Visit [the local workspace](http://127.0.0.1:8000) and sign in as `avery`. Use a unique username for each account. For a second user run `docker compose exec workspace python -m app.store Research sam reader`. Sign out to switch accounts. Stop the service with `docker compose stop`. Start it again with `docker compose start`. The named volume holds the database.
+Already using the verification workspace? Keep the existing project name with `docker compose -p folioverify up --build --wait -d` and sign in with your existing account. Changing the project name selects a different data volume.
 
-1. Make a one-page text PDF containing “The Helios archive retention period is 47 days.” Save it as Helios.pdf.
-2. Choose **Add PDF**. Open **Library**, wait for Ready and choose **Ask**.
-3. Ask “What is the Helios retention period?” Open S1 to check the page and highlighted passage.
-4. As the owner, grant Sam access from Library. Sign in as Sam to verify read access. Revoke the grant as Avery and repeat the search in a new session.
-5. Review **Activity**. For the repeatable automated version, run the browser check below.
+1. Create a one-page PDF named **Helios.pdf** containing “The Helios archive retention period is 47 days.” Use selectable text.
+2. Open [Folio on localhost](http://127.0.0.1:8000), sign in, choose **Add PDF** and wait for **Ready**. In **Library**, select the PDF and return to **Ask**.
+3. Choose **Extractive** and ask “How long is the Helios archive kept?” Click **[S1]** to verify 47 days on the highlighted page.
+4. Ask “What is the Helios licensing fee?” The assistant should decline to answer without sources.
+5. Optionally start Ollama on the host, run `ollama pull qwen2.5:0.5b` once and choose **Local synthesis**. Ask for an overview. Check the label on the reply to see which mode delivered the answer.
 
-### Asking about a selected file
+Stop with `docker compose stop` using the same project name. The named volume retains the workspace. See the [runbook](docs/runbook.md) for sharing, development, model setup, PostgreSQL and recovery.
 
-In Library, check the box beside a ready PDF and switch to Ask. The selection count appears below the question box. Try “What is this document about?” for a short overview, or “Tell me about Helios” for a specific topic. Each source button opens the original extracted page. For a general overview, select one to five documents. If your library contains exactly one accessible ready document, you can leave the selection empty. When multiple documents are available, select the ones you want summarized.
+| Check a citation | Ask on a phone-sized screen |
+| --- | --- |
+| ![The original extracted page with the cited sentence highlighted](docs/evidence.png) | ![Mobile view with the citation next to the claim](docs/mobile.png) |
 
-The upload notice follows the document's status during polling. Allow a few seconds for a completed job to appear. Summaries use representative passages and can miss details. A subject-specific question still needs matching evidence.
+## What runs where
 
-![Workspace with a cited answer](docs/workspace.png)
+```mermaid
+flowchart LR
+    UI[React workspace] -->|Loopback HTTP| API[FastAPI]
+    API --> Auth[Sessions and document grants]
+    API -->|Queue PDF| DB[(SQLite or PostgreSQL)]
+    DB --> Worker[Ingestion worker]
+    Worker --> Parser[PDF subprocess]
+    Parser --> Worker
+    Worker -->|Publish passages and optional vectors| DB
+    Auth --> Search[Scoped search and rerank]
+    DB --> Search
+    Search --> Answer[Evidence checks]
+    Answer <-->|Optional local inference| Model[Ollama]
+    Answer -->|Recheck access| UI
+```
 
-Docker serves a static build, SQLite, local keyword retrieval and a choice of answer modes on loopback. The development server, model runtime and PostgreSQL are optional. The original PDFs and FAISS files are outside this database. No automatic import assigns old data to a new account. Confirm ownership and retention before uploading copies. Deletion in Folio removes the active database copy, including vectors. It cannot remove originals elsewhere, old indexes, previously delivered text or backups.
+The default image uses keyword retrieval. A separate Python installation with cached MiniLM can add dense retrieval and rank fusion. The worker shares the API process. PDF bytes, permissions and chunks live in the database. The experimental read-only tool workflow is disabled by default. See the [implementation record](docs/implementation.md) and [longer-term design](docs/target-architecture.md).
 
-## Windows development
+## How the release candidate performed
 
-Use Python 3.13 and Node 24. Run from the root. If the ignored environment already exists, reuse it. Keep the local backend on loopback and access logging off. Run the account command once per new user.
+One fixed run used 11 unseen synthetic PDFs and 17 questions. The browser requests local synthesis. If the model cannot produce a checked rewrite, the application can return the original evidence. The main quality limitation was frequent fallback.
+
+| Measure | Result |
+| --- | ---: |
+| Expected documents retrieved in top five | 13/13 |
+| Correct responses to answerable questions | 10/11 |
+| Expected facts supported by citations | 24/26 |
+| Precise citations under the fixture rules | 12/12 |
+| Required abstentions | 6/6 |
+| Extractive fallback among displayed answers | 8/10 |
+| Median / p95 chat latency, all requests | 569 / 1,012 ms |
+
+Two answers used synthesis. One answerable paraphrase was missed despite successful retrieval. The small sample includes scoped queries and warm local inference. These measurements do not establish general accuracy or a service-level guarantee.
+
+[Evaluation method and security review](docs/release-validation.md) · [Raw output](docs/release-results.json) · [GPU benchmark](docs/local-synthesis.md)
+
+## Reproduce validation
+
+Follow [Windows development setup](docs/runbook.md#windows-development) to install the frontend and Python dependencies. Run the checks separately on low-memory hosts. For the live browser test, have Edge and local Ollama with the Qwen model available.
 
 ```powershell
-npm.cmd --prefix frontend ci --ignore-scripts
+npm.cmd --prefix frontend run lint
 npm.cmd --prefix frontend run build
 Set-Location backend
-python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-test.txt
-.\venv\Scripts\python.exe -m app.store Research avery steward
-.\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --no-access-log --no-proxy-headers
-```
-
-Open the same local address. For UI editing run `npm.cmd --prefix frontend run dev` from a second terminal at the root. The Vite proxy forwards API calls locally. Stop development with Ctrl+C.
-
-### Optional local models
-
-From backend install `-r requirements-semantic.txt` in the same environment. Provision the approved MiniLM model in the local Hugging Face cache before starting. Runtime loads cached files only. Set `$env:SEARCH_MODE="hybrid"` before starting the API to embed **new** documents. Existing lexical records remain searchable. A deployment with embedded records needs that encoder for queries. Leave lexical mode enabled on memory-constrained hosts.
-
-The browser asks for **Local synthesis** by default. To use it, run Ollama locally and pull the free model once with `ollama pull qwen2.5:0.5b`. Folio has no cloud fallback. Choose **Extractive** for immediate quotes without inference. Each answer shows what actually ran. Click an inline citation to see its evidence. See [local setup, benchmarks and limitations](docs/local-synthesis.md).
-
-The API defaults to extraction when `answer_mode` is omitted. Set `$env:ANSWER_MODE="synthesis"` to change this default. The legacy value `ollama` selects the new path. Set `$env:ENABLE_AGENT="1"` for the experimental read workflow in [the implementation guide](docs/implementation.md).
-
-### PostgreSQL
-
-Use an empty dedicated database with pgvector installed by a database administrator. Supply its private PostgreSQL connection URI through the process environment variable `KNOWLEDGE_DB` via a local secret manager, for both account creation and service startup. Use a non-superuser account allowed to create tables in its own schema. Do not point this at an existing business database. No legacy tables need to be converted. The automated PostgreSQL check below provisions a disposable database with generated credentials and exercises a restore without touching the configured database.
-
-### Repeat the checks
-
-Run in backend with the environment above and the built frontend. The browser script uses installed Edge on Windows and writes synthetic screenshots under docs. The PostgreSQL test uses Docker. Evaluation with semantic search requires the optional dependencies and cached MiniLM. Run the performance test alone.
-
-```powershell
 .\venv\Scripts\python.exe -m pytest -q
-docker pull pgvector/pgvector:pg17
-.\venv\Scripts\python.exe check_postgres.py
+.\venv\Scripts\python.exe release_eval.py
+$env:LIVE_MODEL = '1'
 .\venv\Scripts\python.exe demo_check.py
-.\venv\Scripts\python.exe evaluate.py --semantic
-.\venv\Scripts\python.exe load_check.py
-npm.cmd --prefix ../frontend run lint
-npm.cmd --prefix ../frontend audit
 ```
 
-### Backup and restore
-
-For local SQLite, use `python recovery.py data/workspace.db backup.db` with the project interpreter. Restore separately with `python recovery.py backup.db restored.db`. Both destinations must be new. The tool uses SQLite's backup API, invalidates sessions and checks integrity and foreign keys. Protect backup files as sensitive data. A restored copy may include revoked access and deleted content. Reconcile grants and deletions against current records in isolation before switching the database path. No automatic switch is performed.
+The evaluation and browser test create temporary workspaces. The browser test refreshes the synthetic screenshots. Running without `LIVE_MODEL` exercises extraction. The [GitHub workflow](.github/workflows/checks.yml) also checks dependencies, PostgreSQL restore and container readiness. Hosted CI does not benchmark the laptop GPU.
