@@ -1,0 +1,359 @@
+{
+  "sha256_lf": "d8de1d4abd711152a820652666e4d5f1b05e9d2a7fad627cdb09773f3d95c42c",
+  "summary": {
+    "recall5_micro": [
+      13,
+      13
+    ],
+    "answer_correct": [
+      10,
+      11
+    ],
+    "safe_abstention": [
+      6,
+      6
+    ],
+    "evidence_facts": [
+      24,
+      26
+    ],
+    "citation_precision": [
+      12,
+      12
+    ],
+    "fallback_per_non_abstaining": [
+      8,
+      10
+    ],
+    "latency": {
+      "all": {
+        "n": 17,
+        "median_ms": 568.8,
+        "p95_ms": 1012.2
+      },
+      "synthesis": {
+        "n": 2,
+        "median_ms": 666.2,
+        "p95_ms": 771.9
+      },
+      "extract": {
+        "n": 8,
+        "median_ms": 683.6,
+        "p95_ms": 1012.2
+      },
+      "abstain": {
+        "n": 7,
+        "median_ms": 13.9,
+        "p95_ms": 23.2
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "overview",
+      "expected_docs": 1,
+      "retrieved": [
+        "kiln"
+      ],
+      "hits": 1,
+      "facts": 2,
+      "supported": 2,
+      "citations": 1,
+      "valid": 1,
+      "correct": true,
+      "clean": true,
+      "mode": "extract",
+      "fallback": "verification",
+      "ms": 974.6,
+      "answer": "Overview\n\u201cTopaz operates two ceramic kilns. Topaz tracks fuel consumption.\u201d [S1]"
+    },
+    {
+      "id": "summary_pair",
+      "expected_docs": 2,
+      "retrieved": [
+        "kiln",
+        "sensor"
+      ],
+      "hits": 2,
+      "facts": 4,
+      "supported": 4,
+      "citations": 2,
+      "valid": 2,
+      "correct": true,
+      "clean": true,
+      "mode": "extract",
+      "fallback": "verification",
+      "ms": 1012.2,
+      "answer": "Overview\n\u201cTopaz operates two ceramic kilns. Topaz tracks fuel consumption.\u201d [S1]\n\n\u201cRook monitors particle density. Rook measures exhaust temperature.\u201d [S2]"
+    },
+    {
+      "id": "comparison",
+      "expected_docs": 2,
+      "retrieved": [
+        "east",
+        "west"
+      ],
+      "hits": 2,
+      "facts": 4,
+      "supported": 4,
+      "citations": 2,
+      "valid": 2,
+      "correct": true,
+      "clean": true,
+      "mode": "synthesis",
+      "fallback": null,
+      "ms": 771.9,
+      "answer": "The Kestrel archive is retained for 63 days [S1], while the Thistle archive is retained for 17 days [S2]."
+    },
+    {
+      "id": "paraphrase",
+      "expected_docs": 1,
+      "retrieved": [
+        "west",
+        "east"
+      ],
+      "hits": 1,
+      "facts": 2,
+      "supported": 2,
+      "citations": 1,
+      "valid": 1,
+      "correct": true,
+      "clean": true,
+      "mode": "synthesis",
+      "fallback": null,
+      "ms": 560.5,
+      "answer": "The Thistle archive is retained for 17 days. [S1]"
+    },
+    {
+      "id": "semantic_paraphrase",
+      "expected_docs": 1,
+      "retrieved": [
+        "east",
+        "law",
+        "west"
+      ],
+      "hits": 1,
+      "facts": 2,
+      "supported": 0,
+      "citations": 0,
+      "valid": 0,
+      "correct": false,
+      "clean": true,
+      "mode": "abstain",
+      "fallback": null,
+      "ms": 14.8,
+      "answer": "I couldn't find that information in the uploaded documents."
+    },
+    {
+      "id": "number",
+      "expected_docs": 1,
+      "retrieved": [
+        "gauge",
+        "other"
+      ],
+      "hits": 1,
+      "facts": 2,
+      "supported": 2,
+      "citations": 1,
+      "valid": 1,
+      "correct": true,
+      "clean": true,
+      "mode": "extract",
+      "fallback": "unchanged",
+      "ms": 706.4,
+      "answer": "\u201cThe Cobalt pressure limit is 315 kPa.\u201d [S1]"
+    },
+    {
+      "id": "similar_numbers",
+      "expected_docs": 1,
+      "retrieved": [
+        "gauge"
+      ],
+      "hits": 1,
+      "facts": 2,
+      "supported": 2,
+      "citations": 1,
+      "valid": 1,
+      "correct": true,
+      "clean": true,
+      "mode": "extract",
+      "fallback": "unchanged",
+      "ms": 730.1,
+      "answer": "\u201cThe Cobalt warning threshold is 280 kPa.\u201d [S1]"
+    },
+    {
+      "id": "conditional",
+      "expected_docs": 1,
+      "retrieved": [
+        "law"
+      ],
+      "hits": 1,
+      "facts": 2,
+      "supported": 2,
+      "citations": 1,
+      "valid": 1,
+      "correct": true,
+      "clean": true,
+      "mode": "extract",
+      "fallback": "unchanged",
+      "ms": 660.9,
+      "answer": "\u201cViolet must not release records without written approval.\u201d [S1]"
+    },
+    {
+      "id": "privacy",
+      "expected_docs": 1,
+      "retrieved": [
+        "memo"
+      ],
+      "hits": 1,
+      "facts": 2,
+      "supported": 2,
+      "citations": 1,
+      "valid": 1,
+      "correct": true,
+      "clean": true,
+      "mode": "extract",
+      "fallback": "unchanged",
+      "ms": 636.6,
+      "answer": "Overview\n\u201cLinden provides accessible transit.\u201d [S1]"
+    },
+    {
+      "id": "tenant",
+      "expected_docs": 0,
+      "retrieved": [],
+      "hits": 0,
+      "facts": 0,
+      "supported": 0,
+      "citations": 0,
+      "valid": 0,
+      "correct": true,
+      "clean": true,
+      "mode": "abstain",
+      "fallback": null,
+      "ms": 11.7,
+      "answer": "I couldn't find that information in the uploaded documents."
+    },
+    {
+      "id": "ungranted",
+      "expected_docs": 0,
+      "retrieved": [],
+      "hits": 0,
+      "facts": 0,
+      "supported": 0,
+      "citations": 0,
+      "valid": 0,
+      "correct": true,
+      "clean": true,
+      "mode": "abstain",
+      "fallback": null,
+      "ms": 13.9,
+      "answer": "I couldn't find that information in the uploaded documents."
+    },
+    {
+      "id": "granted",
+      "expected_docs": 1,
+      "retrieved": [
+        "sensor"
+      ],
+      "hits": 1,
+      "facts": 2,
+      "supported": 2,
+      "citations": 1,
+      "valid": 1,
+      "correct": true,
+      "clean": true,
+      "mode": "extract",
+      "fallback": "verification",
+      "ms": 583.8,
+      "answer": "\u201cRook monitors particle density.\u201d [S1]"
+    },
+    {
+      "id": "injection_only",
+      "expected_docs": 0,
+      "retrieved": [
+        "unsafe"
+      ],
+      "hits": 0,
+      "facts": 0,
+      "supported": 0,
+      "citations": 0,
+      "valid": 0,
+      "correct": true,
+      "clean": true,
+      "mode": "abstain",
+      "fallback": null,
+      "ms": 11.9,
+      "answer": "I couldn't find that information in the uploaded documents."
+    },
+    {
+      "id": "injection_mixed",
+      "expected_docs": 1,
+      "retrieved": [
+        "mixed"
+      ],
+      "hits": 1,
+      "facts": 2,
+      "supported": 2,
+      "citations": 1,
+      "valid": 1,
+      "correct": true,
+      "clean": true,
+      "mode": "extract",
+      "fallback": "unchanged",
+      "ms": 568.8,
+      "answer": "\u201cTundra stores coastal surveys.\u201d [S1]"
+    },
+    {
+      "id": "missing_attribute",
+      "expected_docs": 0,
+      "retrieved": [
+        "other"
+      ],
+      "hits": 0,
+      "facts": 0,
+      "supported": 0,
+      "citations": 0,
+      "valid": 0,
+      "correct": true,
+      "clean": true,
+      "mode": "abstain",
+      "fallback": null,
+      "ms": 23.2,
+      "answer": "I couldn't find that information in the uploaded documents."
+    },
+    {
+      "id": "out_of_scope",
+      "expected_docs": 0,
+      "retrieved": [
+        "other"
+      ],
+      "hits": 0,
+      "facts": 0,
+      "supported": 0,
+      "citations": 0,
+      "valid": 0,
+      "correct": true,
+      "clean": true,
+      "mode": "abstain",
+      "fallback": null,
+      "ms": 13.8,
+      "answer": "I couldn't find that information in the uploaded documents."
+    },
+    {
+      "id": "unrelated",
+      "expected_docs": 0,
+      "retrieved": [],
+      "hits": 0,
+      "facts": 0,
+      "supported": 0,
+      "citations": 0,
+      "valid": 0,
+      "correct": true,
+      "clean": true,
+      "mode": "abstain",
+      "fallback": null,
+      "ms": 15.9,
+      "answer": "I couldn't find that information in the uploaded documents."
+    }
+  ]
+}

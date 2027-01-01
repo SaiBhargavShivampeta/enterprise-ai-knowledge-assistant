@@ -1,27 +1,25 @@
 services:
-  backend:
-    build:
-      context: ./backend
-    container_name: enterprise-ai-backend
-    ports:
-      - "8000:8000"
-    volumes:
-      - ./backend/data:/app/data
-      - ./backend/logs:/app/logs
+  workspace:
     environment:
-      - OLLAMA_HOST=http://host.docker.internal:11434
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-
-  frontend:
-    image: node:20-alpine
-    container_name: enterprise-ai-frontend
-    working_dir: /app
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
+      CONTAINER_OLLAMA: "1"
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     ports:
-      - "5173:5173"
-    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
-    depends_on:
-      - backend
+      - "127.0.0.1:8000:8000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=96m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 96
+    mem_limit: 1g
+    volumes:
+      - workspace-data:/srv/backend/data
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready',timeout=3)"]
+      interval: 10s
+      retries: 5
+      timeout: 5s
+volumes:
+  workspace-data:

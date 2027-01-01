@@ -1,0 +1,173 @@
+{
+  "dataset_sha256": "25a016da6a0d82a5165edf74c001746b2fc8447a46ce69207b2e394b42746709",
+  "chunks": 90,
+  "cases": 120,
+  "lexical_development": {
+    "recall5": 1.0,
+    "mrr10": 0.7976190476190477,
+    "gold_citations": [
+      50,
+      200
+    ],
+    "quote_grounding": [
+      200,
+      200
+    ],
+    "abstention": [
+      10,
+      10
+    ],
+    "all_gold_cited": [
+      40,
+      70
+    ],
+    "p95_rank_validate_ms": 167.262
+  },
+  "lexical_heldout": {
+    "recall5": 1.0,
+    "mrr10": 0.7976190476190477,
+    "gold_citations": [
+      25,
+      100
+    ],
+    "quote_grounding": [
+      100,
+      100
+    ],
+    "abstention": [
+      5,
+      5
+    ],
+    "all_gold_cited": [
+      20,
+      35
+    ],
+    "p95_rank_validate_ms": 109.849
+  },
+  "dense_development": {
+    "recall5": 1.0,
+    "mrr10": 0.9307142857142857,
+    "gold_citations": [
+      50,
+      136
+    ],
+    "quote_grounding": [
+      136,
+      136
+    ],
+    "abstention": [
+      10,
+      10
+    ],
+    "all_gold_cited": [
+      40,
+      70
+    ],
+    "p95_rank_validate_ms": 110.711
+  },
+  "dense_heldout": {
+    "recall5": 1.0,
+    "mrr10": 0.9428571428571428,
+    "gold_citations": [
+      25,
+      66
+    ],
+    "quote_grounding": [
+      66,
+      66
+    ],
+    "abstention": [
+      5,
+      5
+    ],
+    "all_gold_cited": [
+      20,
+      35
+    ],
+    "p95_rank_validate_ms": 111.794
+  },
+  "fusion_development": {
+    "recall5": 1.0,
+    "mrr10": 1.0,
+    "gold_citations": [
+      50,
+      197
+    ],
+    "quote_grounding": [
+      197,
+      197
+    ],
+    "abstention": [
+      10,
+      10
+    ],
+    "all_gold_cited": [
+      40,
+      70
+    ],
+    "p95_rank_validate_ms": 163.39
+  },
+  "fusion_heldout": {
+    "recall5": 1.0,
+    "mrr10": 0.9857142857142858,
+    "gold_citations": [
+      25,
+      100
+    ],
+    "quote_grounding": [
+      100,
+      100
+    ],
+    "abstention": [
+      5,
+      5
+    ],
+    "all_gold_cited": [
+      20,
+      35
+    ],
+    "p95_rank_validate_ms": 140.337
+  },
+  "rerank_development": {
+    "recall5": 1.0,
+    "mrr10": 1.0,
+    "gold_citations": [
+      50,
+      200
+    ],
+    "quote_grounding": [
+      200,
+      200
+    ],
+    "abstention": [
+      10,
+      10
+    ],
+    "all_gold_cited": [
+      40,
+      70
+    ],
+    "p95_rank_validate_ms": 103.939
+  },
+  "rerank_heldout": {
+    "recall5": 1.0,
+    "mrr10": 1.0,
+    "gold_citations": [
+      25,
+      100
+    ],
+    "quote_grounding": [
+      100,
+      100
+    ],
+    "abstention": [
+      5,
+      5
+    ],
+    "all_gold_cited": [
+      20,
+      35
+    ],
+    "p95_rank_validate_ms": 83.979
+  }
+}

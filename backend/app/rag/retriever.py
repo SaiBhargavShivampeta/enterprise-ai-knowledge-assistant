@@ -1,286 +1,204 @@
-
-import time
+import json
+import math
 import re
+from collections import Counter
 
-from langchain_community.vectorstores import FAISS
-from langchain_huggingface import HuggingFaceEmbeddings
+from app.rag.ingestion import MODEL, encode
+from app.rag.privacy import sensitive
+from app.rag.query import interpret
+from app.store import allowed
 
-from app.core.config import (
-    DOCUMENTS_DIR,
-    EMBEDDING_MODEL_NAME,
-    TOP_K,
-    VECTORSTORE_DIR,
+STOP = set(
+    "a an are as at be by do does for from have how i in is it me of on or that the this to what when where which who why with and compare please tell summarize document documents".split()
 )
 
 
-# ==========================================
-# EMBEDDINGS AND FAISS
-# ==========================================
-
-_embeddings = None
-_vectorstore = None
-
-MAX_CONTEXT_CHARS = 7000
+def words(text):
+    return [t for t in re.findall(r"[\w-]+", text.casefold()) if t not in STOP]
 
 
-def get_embeddings():
-    global _embeddings
-
-    if _embeddings is None:
-        _embeddings = HuggingFaceEmbeddings(
-            model_name=EMBEDDING_MODEL_NAME
+def rank(rows, question, vector=None, mode="rerank"):
+    terms = set(words(interpret(question)[1]))
+    if not rows or not terms:
+        return []
+    tokens = [Counter(words(r["passage"])) for r in rows]
+    freq = Counter(term for bag in tokens for term in bag if term in terms)
+    lexical = [
+        sum(
+            math.log(1 + (len(rows) - freq[t] + 0.5) / (freq[t] + 0.5))
+            * bag[t]
+            * 2.2
+            / (bag[t] + 1.2 * (0.25 + 0.75 * bag.total() / 80))
+            for t in terms
+            if t in bag
         )
+        for bag in tokens
+    ]
+    dense = [
+        r["similarity"]
+        if r.get("similarity") is not None
+        else sum(a * b for a, b in zip(vector, json.loads(r["embedding"]), strict=True))
+        if vector is not None and r["embedding"]
+        else -1
+        for r in rows
+    ]
+    score = Counter()
+    for scores, threshold in [(lexical, 0), (dense, 0.3)]:
+        if (
+            scores is dense
+            and mode == "lexical"
+            or scores is lexical
+            and mode == "dense"
+        ):
+            continue
+        for n, i in enumerate(
+            sorted(range(len(rows)), key=scores.__getitem__, reverse=True)[:30], 1
+        ):
+            if scores[i] > threshold:
+                score[i] += 1 / (60 + n)
 
-    return _embeddings
+    def quality(i):
+        coverage = len(terms.intersection(tokens[i])) / len(terms)
+        if mode == "rerank":
+            return score[i] + 0.04 * coverage + 0.012 * max(0, dense[i])
+        return score[i]
 
-
-def load_vectorstore(force_reload=False):
-    global _vectorstore
-
-    if _vectorstore is None or force_reload:
-        _vectorstore = FAISS.load_local(
-            str(VECTORSTORE_DIR),
-            get_embeddings(),
-            allow_dangerous_deserialization=True,
+    ordered = sorted(score, key=quality, reverse=True)
+    if mode == "rerank":
+        seen = set()
+        first = []
+        for i in ordered:
+            if rows[i]["doc"] not in seen and len(first) < 4:
+                first.append(i)
+                seen.add(rows[i]["doc"])
+        ordered = first + [i for i in ordered if i not in first]
+    return [
+        dict(
+            source_file=rows[i]["name"],
+            document_id=rows[i]["doc"],
+            page=rows[i]["page"],
+            chunk_id=rows[i]["ordinal"],
+            preview=rows[i]["passage"],
+            rank_score=quality(i),
+            score=2 - 2 * dense[i] if dense[i] >= -0.999 else None,
+            source_id=f"S{n}",
         )
-
-    return _vectorstore
-
-
-def refresh_vectorstore():
-    return load_vectorstore(force_reload=True)
+        for n, i in enumerate(ordered[:10], 1)
+    ]
 
 
-# ==========================================
-# SIMPLE DOCUMENT MATCHING
-# ==========================================
-
-def normalize_text(text):
-    text = str(text).lower()
-    return re.sub(r"[^a-z0-9]+", "", text)
-
-
-
-def find_requested_document(question, vectorstore):
-    question_lower = question.lower()
-    question_compact = normalize_text(question)
-
-    filenames = {
-        doc.metadata.get("source_file", "")
-        for doc in vectorstore.docstore._dict.values()
-    }
-    filenames.discard("")
-
-    # First check whether a complete filename is mentioned.
-    for filename in sorted(filenames, key=len, reverse=True):
-        stem = filename.rsplit(".", 1)[0]
-        if normalize_text(stem) in question_compact:
-            return filename
-
-    # For resume questions, search only resume filenames.
-    if "resume" in question_lower or re.search(r"\bcv\b", question_lower):
-        resumes = [
-            filename for filename in filenames
-            if "resume" in filename.lower()
-            or re.search(r"\bcv\b", filename.lower())
-        ]
-
-        if len(resumes) == 1:
-            return resumes[0]
-
-        # Ignore punctuation and spaces in names.
-        # Example: Sai Bhargav -> saibhargav
-        question_name = re.sub(
-            r"\b(resume|cv|explain|describe|summarize|of|the)\b",
-            "",
-            question_lower
-        )
-        question_name = re.sub(r"'s\b", "", question_name)
-        question_name = normalize_text(question_name)
-
-        for filename in sorted(resumes):
-            filename_name = re.sub(
-                r"(?i)resume|cv|final|updated",
-                "",
-                filename.rsplit(".", 1)[0]
-            )
-            filename_name = normalize_text(filename_name)
-
-            if question_name and (
-                question_name in filename_name
-                or filename_name in question_name
-            ):
-                return filename
-
-    return None
-
-    """
-    Select a document only when the user clearly
-    requests a particular PDF or resume.
-
-    Otherwise, use normal FAISS semantic search.
-    """
-
-    question_normalized = normalize_text(question)
-    question_lower = question.lower()
-
-    filenames = {
-        doc.metadata.get("source_file", "")
-        for doc in vectorstore.docstore._dict.values()
-    }
-
-    filenames.discard("")
-
-    # Match an explicitly mentioned PDF filename.
-    for filename in sorted(filenames, key=len, reverse=True):
-        stem = filename.rsplit(".", 1)[0]
-
-        if normalize_text(stem) in question_normalized:
-            return filename
-
-    # Match resume requests to indexed resume documents.
-    if "resume" in question_lower or re.search(
-        r"\bcv\b", question_lower
-    ):
-        resumes = [
-            name for name in filenames
-            if "resume" in name.lower()
-            or re.search(r"\bcv\b", name.lower())
-        ]
-
-        if len(resumes) == 1:
-            return resumes[0]
-
-        # Match person name when several resumes exist.
-        question_words = set(
-            re.findall(r"[a-z]+", question_lower)
-        )
-
-        best_filename = None
-        best_score = 0
-
-        for filename in resumes:
-            filename_words = set(
-                re.findall(r"[a-z]+", filename.lower())
-            )
-
-            filename_words -= {
-                "resume", "cv", "pdf", "final", "updated"
-            }
-
-            score = len(question_words & filename_words)
-
-            if score > best_score:
-                best_score = score
-                best_filename = filename
-
-        if best_filename:
-            return best_filename
-
-    return None
-
-
-# ==========================================
-# BASIC FAISS RETRIEVAL
-# ==========================================
-
-def retrieve_context(question: str):
-    start_time = time.perf_counter()
-
-    vectorstore = load_vectorstore()
-
-    print("\n========== RAG RETRIEVAL ==========")
-    print(f"Question: {question}")
-
-    matched_document = find_requested_document(
-        question,
-        vectorstore
-    )
-
-    if matched_document:
-        print(f"Matched document: {matched_document}")
-
-        # Search only the selected document.
-        results = vectorstore.similarity_search_with_score(
-            question,
-            k=max(TOP_K, 5),
-            filter={"source_file": matched_document},
-            fetch_k=vectorstore.index.ntotal,
-        )
-
-    else:
-        print("Using basic FAISS semantic search")
-
-        # No hybrid ranking or keyword scoring.
-        results = vectorstore.similarity_search_with_score(
-            question,
-            k=TOP_K,
-        )
-
-    context_parts = []
+def overview_sources(rows, scope):
+    """Choose representative sentences per authorized document, keeping provenance."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["doc"], []).append(row)
+    # Never silently pick a different document or fill out a missing scope.
+    if (scope and set(scope) != groups.keys()) or (not scope and len(groups) != 1):
+        return []
+    if len(groups) > 5:
+        return []
     sources = []
-    total_context_length = 0
-
-    for doc, distance in results:
-        source_file = doc.metadata.get(
-            "source_file", "unknown"
+    for key in dict.fromkeys(scope or groups):
+        group = groups[key]
+        frequencies = Counter()
+        candidates = []
+        for index, row in enumerate(group):
+            chunks = re.split(r"(?<=[.!?])\s+", row["passage"])
+            for i, sentence in enumerate(chunks):
+                # Overlapping chunks can start or end midway through a sentence.
+                if index and not i and row["page"] == group[index - 1]["page"]:
+                    continue
+                if len(row["passage"]) == 720 and not sentence.endswith(
+                    (".", "?", "!")
+                ):
+                    continue
+                tokens = set(words(sentence))
+                if (
+                    len(tokens) >= 2
+                    and 6 <= len(sentence) <= 450
+                    and not sensitive(sentence)
+                ):
+                    frequencies.update(tokens)
+                    candidates.append((row, sentence, tokens))
+        if not candidates:
+            # Very short or unpunctuated documents can have no sentence boundaries.
+            row = group[0]
+            candidates = [(row, row["passage"], set(words(row["passage"])))]
+        candidates.sort(
+            key=lambda c: (
+                -sum(frequencies[w] for w in c[2]) / math.sqrt(max(1, len(c[2])))
+            )
         )
+        used = set()
+        for row, sentence, tokens in candidates:
+            if row["ordinal"] in used or any(
+                s["excerpt"] == sentence and s["document_id"] == key for s in sources
+            ):
+                continue
+            if len(tokens) < 2:
+                continue
+            used.add(row["ordinal"])
+            sources.append(
+                dict(
+                    source_file=row["name"],
+                    document_id=key,
+                    page=row["page"],
+                    chunk_id=row["ordinal"],
+                    preview=row["passage"],
+                    excerpt=sentence,
+                    score=None,
+                    source_id=f"S{len(sources) + 1}",
+                )
+            )
+            if len(used) >= min(3, 5 // len(groups)):
+                break
+    return sources
 
-        page = int(doc.metadata.get("page", 0))
 
-        chunk_id = doc.metadata.get(
-            "chunk_id", "unknown"
+def search(db, user, request):
+    where, args = allowed(user)
+    scope = request.document_ids
+    if scope:
+        where += " AND d.id IN (" + ",".join("?" for _ in scope) + ")"
+        args += tuple(scope)
+    overview, topic = interpret(request.question)
+    if overview:
+        with db.transaction() as q:
+            rows = q(
+                f"""SELECT c.doc,c.ordinal,c.page,c.passage,d.name
+                FROM chunks c JOIN docs d ON c.doc=d.id
+                WHERE d.state='ready' AND {where} ORDER BY d.id,c.ordinal""",
+                args,
+            )
+            return overview_sources(rows, scope)
+    question = request.question
+    if request.history and re.search(
+        r"\b(it|its|their|that|those|they)\b", topic, re.I
+    ):
+        prior = next(
+            (h.content for h in reversed(request.history) if h.role == "user"), ""
         )
-
-        header = (
-            f"Document: {source_file}\n"
-            f"Page: {page + 1}\n"
-            f"Content:\n"
+        question = prior[-250:] + " " + question
+    with db.transaction() as q:
+        semantic = q(
+            f"SELECT 1 FROM docs d WHERE d.state='ready' AND d.model=? AND {where} LIMIT 1",
+            (MODEL, *args),
+        ).fetchone()
+    vector = encode([question])[0] if semantic else None
+    projection = "c.embedding"
+    if db.pg and vector is not None:
+        projection = (
+            "NULL AS embedding, 1-(c.embedding <=> CAST(? AS vector)) AS similarity"
         )
-
-        remaining = (
-            MAX_CONTEXT_CHARS
-            - total_context_length
-            - len(header)
-        )
-
-        if remaining <= 0:
-            break
-
-        content = doc.page_content[:remaining]
-
-        context_parts.append(header + content)
-
-        total_context_length += (
-            len(header) + len(content)
-        )
-
-        sources.append({
-            "source_file": source_file,
-            "page": page,
-            "chunk_id": chunk_id,
-            "score": round(float(distance), 4),
-            "preview": content[:250],
-        })
-
-        print(
-            f"Selected: {source_file} | "
-            f"Page: {page + 1} | "
-            f"FAISS distance: {distance:.4f}"
-        )
-
-    retrieval_time = round(
-        time.perf_counter() - start_time,
-        3
-    )
-
-    print(f"Selected chunks: {len(sources)}")
-    print(f"Retrieval time: {retrieval_time}s")
-    print("===================================\n")
-
-    return {
-        "context": "\n\n---\n\n".join(context_parts),
-        "sources": sources,
-        "retrieval_time_seconds": retrieval_time,
-        "matched_document": matched_document,
-    }
+        args = (json.dumps(vector), *args)
+    with db.transaction() as q:
+        rows = [
+            dict(r)
+            for r in q(
+                f"""SELECT c.doc,c.ordinal,c.page,c.passage,d.name,d.model,
+            {projection} FROM chunks c JOIN docs d ON c.doc=d.id
+            WHERE d.state='ready' AND {where} ORDER BY d.id,c.ordinal""",
+                args,
+            )
+        ]
+    return rank(rows, question, vector)[:5]

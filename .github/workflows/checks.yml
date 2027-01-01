@@ -1,0 +1,32 @@
+name: Workspace checks
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pip install -r backend/requirements.txt -r backend/requirements-test.txt pip-audit
+      - run: pip check && pip-audit -r backend/requirements.txt
+      - run: npm ci --ignore-scripts && npm audit --audit-level=high && npm run lint && npm run build
+        working-directory: frontend
+      - run: python -m pytest -q && python evaluate.py
+        working-directory: backend
+      - run: docker pull pgvector/pgvector:pg17 && python check_postgres.py
+        working-directory: backend
+      - run: python demo_check.py
+        working-directory: backend
+        env:
+          BROWSER_CHANNEL: chrome
+      - run: docker compose config --quiet && docker compose up --build --wait -d
+      - run: curl --fail http://127.0.0.1:8000/api/ready

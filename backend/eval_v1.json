@@ -1,0 +1,37 @@
+{
+  "development": [
+    "Atlas",
+    "Birch",
+    "Cedar",
+    "Delta",
+    "Ember",
+    "Fjord",
+    "Granite",
+    "Helios",
+    "Indigo",
+    "Juniper"
+  ],
+  "heldout": [
+    "Kestrel",
+    "Linden",
+    "Maple",
+    "Nova",
+    "Orchid"
+  ],
+  "subjects": [
+    "archive retention",
+    "payment window",
+    "travel allowance",
+    "shipping deadline",
+    "inspection interval",
+    "return period"
+  ],
+  "units": [
+    "days",
+    "weeks",
+    "dollars",
+    "hours",
+    "months",
+    "days"
+  ]
+}
