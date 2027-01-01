@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import time
 from threading import BoundedSemaphore
@@ -8,13 +9,14 @@ from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel, Field
 
+from app import agent
 from app.rag import generator, ingestion, retriever
 from app.schemas.chat import ChatRequest
 from app.store import allowed, audit, fingerprint, identity, login_user, visible
 
 router = APIRouter()
 bearer = HTTPBearer(auto_error=False)
-slots = BoundedSemaphore(3)
+slots = BoundedSemaphore(4)
 
 
 class Login(BaseModel):
@@ -205,13 +207,18 @@ def check_access(db, token, sources):
             raise HTTPException(403, "Access changed")
 
 
-def pipeline(db, user, token, body):
+def pipeline(db, user, token, body, trace_id):
     start = time.perf_counter()
     if not slots.acquire(False):
         raise HTTPException(429, "Service busy")
+    outcome = "interrupted"
+    stats = {}
     try:
         sources = retriever.search(db, user, body)
         retrieved = time.perf_counter()
+        stats.update(
+            search_ms=round(1000 * (retrieved - start), 2), candidates=len(sources)
+        )
         yield (
             "retrieval",
             dict(
@@ -226,6 +233,8 @@ def pipeline(db, user, token, body):
             yield "token", {"text": answer[offset : offset + 128]}
         check_access(db, token, sources)
         end = time.perf_counter()
+        outcome = "answer" if cited else "abstain"
+        stats.update(cited=len(cited), generation_ms=round(1000 * (end - retrieved), 2))
         yield (
             "done",
             dict(
@@ -239,18 +248,27 @@ def pipeline(db, user, token, body):
         )
     finally:
         slots.release()
+        logging.getLogger("uvicorn.error").info(
+            json.dumps(
+                dict(request_id=trace_id, event="chat", outcome=outcome, **stats)
+            )
+        )
 
 
 @router.post("/chat")
 def chat(body: ChatRequest, request: Request, user=USER, db=DB):
-    return list(pipeline(db, user, request.state.token, body))[-1][1]
+    return list(pipeline(db, user, request.state.token, body, request.state.trace_id))[
+        -1
+    ][1]
 
 
 @router.post("/chat/stream")
 def stream(body: ChatRequest, request: Request, user=USER, db=DB):
     def frames():
         try:
-            for kind, data in pipeline(db, user, request.state.token, body):
+            for kind, data in pipeline(
+                db, user, request.state.token, body, request.state.trace_id
+            ):
                 yield f"event: {kind}\ndata: {json.dumps(data)}\n\n"
         except Exception:
             yield 'event: error\ndata: {"message":"Answer unavailable. Refresh and retry."}\n\n'
@@ -258,3 +276,8 @@ def stream(body: ChatRequest, request: Request, user=USER, db=DB):
     return StreamingResponse(
         frames(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"}
     )
+
+
+@router.post("/agent")
+def workflow(body: agent.Task, request: Request, user=USER, db=DB):
+    return agent.run(db, request.state.token, body, check_access)

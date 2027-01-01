@@ -33,7 +33,9 @@ def rank(rows, question, vector=None, mode="rerank"):
         for bag in tokens
     ]
     dense = [
-        sum(a * b for a, b in zip(vector, json.loads(r["embedding"]), strict=True))
+        r["similarity"]
+        if r.get("similarity") is not None
+        else sum(a * b for a, b in zip(vector, json.loads(r["embedding"]), strict=True))
         if vector is not None and r["embedding"]
         else -1
         for r in rows
@@ -89,16 +91,6 @@ def search(db, user, request):
     if scope:
         where += " AND d.id IN (" + ",".join("?" for _ in scope) + ")"
         args += tuple(scope)
-    with db.transaction() as q:
-        rows = [
-            dict(r)
-            for r in q(
-                f"""SELECT c.doc,c.ordinal,c.page,c.passage,d.name,d.model,
-            CAST(c.embedding AS TEXT) AS embedding FROM chunks c JOIN docs d ON c.doc=d.id
-            WHERE d.state='ready' AND {where} ORDER BY d.id,c.ordinal""",
-                args,
-            )
-        ]
     question = request.question
     if request.history and re.search(
         r"\b(it|its|their|that|those|they)\b", question, re.I
@@ -107,5 +99,26 @@ def search(db, user, request):
             (h.content for h in reversed(request.history) if h.role == "user"), ""
         )
         question = prior[-250:] + " " + question
-    vector = encode([question])[0] if any(r["model"] == MODEL for r in rows) else None
+    with db.transaction() as q:
+        semantic = q(
+            f"SELECT 1 FROM docs d WHERE d.state='ready' AND d.model=? AND {where} LIMIT 1",
+            (MODEL, *args),
+        ).fetchone()
+    vector = encode([question])[0] if semantic else None
+    projection = "c.embedding"
+    if db.pg and vector is not None:
+        projection = (
+            "NULL AS embedding, 1-(c.embedding <=> CAST(? AS vector)) AS similarity"
+        )
+        args = (json.dumps(vector), *args)
+    with db.transaction() as q:
+        rows = [
+            dict(r)
+            for r in q(
+                f"""SELECT c.doc,c.ordinal,c.page,c.passage,d.name,d.model,
+            {projection} FROM chunks c JOIN docs d ON c.doc=d.id
+            WHERE d.state='ready' AND {where} ORDER BY d.id,c.ordinal""",
+                args,
+            )
+        ]
     return rank(rows, question, vector)[:5]

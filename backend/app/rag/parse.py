@@ -31,4 +31,9 @@ def extract(raw):
 
 
 if __name__ == "__main__":
-    print(json.dumps(extract(sys.stdin.buffer.read())))
+    from pypdf.errors import PdfReadError
+
+    try:
+        print(json.dumps(extract(sys.stdin.buffer.read())))
+    except (PdfReadError, ValueError):
+        sys.exit(42)

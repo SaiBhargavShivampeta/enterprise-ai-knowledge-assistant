@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 
@@ -53,6 +54,11 @@ def validate(question, sources, choices):
     cited = []
     lines = []
     terms = set(words(question))
+    # Require distinctive terms together. A shared topic can occur in many
+    # unrelated documents. Multiple subjects may span separate quotes.
+    comparing = bool(re.search(r"\b(compare|versus|vs)\b", question, re.I))
+    minimum = max(1, math.ceil(len(terms) * (0.5 if comparing else 0.75)))
+    covered = set()
     for choice in choices[:5] if isinstance(choices, list) else []:
         if not isinstance(choice, dict):
             continue
@@ -75,9 +81,13 @@ def validate(question, sources, choices):
             )
         ):
             continue
-        if len(terms.intersection(words(quote))) < min(2, len(terms)):
+        matched = terms.intersection(words(quote))
+        if len(matched) < minimum:
             continue
+        covered.update(matched)
         lines.append(f"“{quote}” [{sid}]")
         cited.append(evidence[sid])
         seen.add(sid)
+    if comparing and (len({s["document_id"] for s in cited}) < 2 or covered != terms):
+        return NOT_FOUND_MESSAGE, []
     return "\n\n".join(lines) or NOT_FOUND_MESSAGE, cited

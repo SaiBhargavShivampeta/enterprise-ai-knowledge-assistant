@@ -75,7 +75,7 @@ def process(db, key, embed=encode):
         ).fetchone()
         if not row:
             return None
-    failure = "invalid"
+    failure = "failed"
     try:
         result = subprocess.run(
             [sys.executable, "-I", str(Path(__file__).with_name("parse.py"))],
@@ -119,8 +119,12 @@ def process(db, key, embed=encode):
                 )
             audit(q, dict(tenant=row["tenant"], login=row["owner"]), "publish", key)
         return dict(pages=pages, chunks=len(chunks))
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 42:
+            failure = "invalid"
         with db.transaction() as q:
+            if failure == "invalid":
+                q("UPDATE docs SET content=? WHERE id=? AND lease=?", (b"", key, lease))
             q("UPDATE docs SET state=? WHERE id=? AND lease=?", (failure, key, lease))
         raise HTTPException(
             422 if failure == "invalid" else 503,

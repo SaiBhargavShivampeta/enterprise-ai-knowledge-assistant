@@ -50,6 +50,39 @@ if __name__ == "__main__":
         else:
             sys.exit("Database unavailable")
         os.environ["TEMP_TEST_POSTGRES"] = url.replace("//postgres:", "//workspace:")
-        sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--tb=short"]))
+        subprocess.run([sys.executable, "-m", "pytest", "-q", "--tb=short"], check=True)
+        docker(
+            "exec",
+            container,
+            "pg_dump",
+            "-U",
+            "postgres",
+            "-Fc",
+            "--exclude-table-data=sessions",
+            "-f",
+            "/tmp/fixture.dump",
+            "postgres",
+        )
+        docker("exec", container, "createdb", "-U", "postgres", "restored")
+        docker(
+            "exec",
+            container,
+            "pg_restore",
+            "-U",
+            "postgres",
+            "--exit-on-error",
+            "-d",
+            "restored",
+            "/tmp/fixture.dump",
+        )
+        query = "SELECT doc,ordinal,page,passage,embedding::text FROM chunks ORDER BY doc,ordinal"
+        with (
+            psycopg.connect(url) as original,
+            psycopg.connect(url.rsplit("/", 1)[0] + "/restored") as other,
+        ):
+            restored = other.execute(query).fetchall()
+            assert restored and restored == original.execute(query).fetchall()
+            assert other.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
+            print("PostgreSQL restore verified", len(restored), "passages and vectors")
     finally:
         docker("stop", container)

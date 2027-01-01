@@ -48,6 +48,7 @@ def create_app(target=None, run_worker=True):
     @app.middleware("http")
     async def trace(request: Request, call_next):
         key = uuid.uuid4().hex
+        request.state.trace_id = key
         start = time.monotonic()
         path = request.url.path
         try:
