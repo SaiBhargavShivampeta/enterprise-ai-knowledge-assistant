@@ -36,6 +36,28 @@ type Turn = {
   error?: boolean;
 };
 type Audit = { actor: string; action: string; happened: number };
+type JobNotice = Pick<Doc, "filename" | "id">;
+
+function jobStatus(job: JobNotice, docs: Doc[]) {
+  const state = docs.find((doc) => doc.id === job.id)?.state;
+  switch (state) {
+    case "ready":
+      return job.filename + " is ready to ask about.";
+    case "failed":
+      return "Indexing failed for " + job.filename + ". Retry in Library.";
+    case "invalid":
+      return (
+        job.filename + " couldn't be indexed. Check the PDF for readable text."
+      );
+    case "processing":
+    case "inline":
+      return "Indexing " + job.filename + "…";
+    case "queued":
+      return "Queued " + job.filename + " · Track progress in Library";
+    default:
+      return "Checking status for " + job.filename + "…";
+  }
+}
 const json = (data: unknown, method = "POST") => ({
   method,
   headers: { "Content-Type": "application/json" },
@@ -97,7 +119,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
   const [docs, setDocs] = useState<Doc[]>([]);
   const [view, show] = useState("Ask");
   const [turns, update] = useState<Turn[]>([]);
-  const [notice, notify] = useState("");
+  const [notice, notify] = useState<string | JobNotice>("");
   const [filter, search] = useState("");
   const [scope, select] = useState<string[]>([]);
   const [busy, wait] = useState(false);
@@ -135,10 +157,15 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
       controller.current?.abort();
     };
   }, [session.token]);
-  async function change(path: string, init: RequestInit, message: string) {
+  async function change(
+    path: string,
+    init: RequestInit,
+    message: string | JobNotice,
+  ) {
     try {
-      await call(path, init);
-      notify(message);
+      const response = await call(path, init);
+      if (typeof message === "string") notify(message);
+      else notify({ ...message, id: message.id || (await response.json()).id });
       setDocs((await (await call("documents")).json()).documents);
     } catch (err) {
       notify(String(err));
@@ -293,7 +320,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
                   void change(
                     "upload?background=true",
                     { method: "POST", body },
-                    "Queued " + file.name + " · Track progress in Library",
+                    { filename: file.name, id: "" },
                   );
                 }}
               />
@@ -302,7 +329,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
         </header>
         {notice && (
           <div role="status">
-            {notice}
+            {typeof notice === "string" ? notice : jobStatus(notice, docs)}
             <button title="Dismiss" onClick={() => notify("")}>
               <X />
             </button>
@@ -450,7 +477,7 @@ function Workspace({ session, exit }: { session: Session; exit: () => void }) {
                           change(
                             "library/" + d.id + "/retry",
                             { method: "POST", body: "" },
-                            "Retry queued",
+                            { filename: d.filename, id: d.id },
                           )
                         }
                       >

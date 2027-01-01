@@ -23,6 +23,12 @@ Visit [the local workspace](http://127.0.0.1:8000) and sign in as `avery`. Use a
 4. As the owner, grant Sam access from Library. Sign in as Sam to verify read access. Revoke the grant as Avery and repeat the search in a new session.
 5. Review **Activity**. For the repeatable automated version, run the browser check below.
 
+### Asking about a selected file
+
+In Library, check the box beside a ready PDF and switch to Ask. The selection count appears below the question box. Try “What is this document about?” for a short selection of representative quotes, or “Tell me about Helios” for a specific topic. Each source button opens the original extracted page. For a general overview, select one to five documents. If your library contains exactly one accessible ready document, you can leave the selection empty. When multiple documents are available, select the ones you want summarized.
+
+The upload notice follows the document's status during polling. Allow a few seconds for a completed job to appear. Summaries are extractive and can miss details. A subject-specific question still needs matching evidence.
+
 ![Workspace with a cited answer](docs/workspace.png)
 
 Docker serves a static build, SQLite, local keyword retrieval and extractive answers on loopback. The development server, model runtime and PostgreSQL are optional. The original PDFs and FAISS files are outside this database. No automatic import assigns old data to a new account. Confirm ownership and retention before uploading copies. Deletion in Folio removes the active database copy, including vectors. It cannot remove originals elsewhere, old indexes, previously delivered text or backups.

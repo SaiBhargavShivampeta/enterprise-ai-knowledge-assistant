@@ -21,6 +21,9 @@ with tempfile.TemporaryDirectory() as tmp:
     provision(Database(target), "Research", "Avery", "steward", password)
     fixture = Path(tmp) / "Helios.pdf"
     fixture.write_bytes(pdf())
+    (Path(tmp) / "Assignment 3.pdf").write_bytes(
+        pdf("NetApp provides cloud storage. NetApp supports data protection.")
+    )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

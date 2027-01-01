@@ -79,6 +79,14 @@ The experimental agent supports search with one ID and compare with two distinct
 
 ## Retrieval and evaluation
 
+### Document questions and upload progress
+
+Folio now recognizes conversational topic requests and explicit overview requests separately. Previously, a question such as “tell me about Helios” required matching the word “about” as well as the subject. Both ranking and quote checking now use the same topic interpretation. The regular evidence coverage rule remains at 75% rounded up and the comparison rule still requires two documents and full combined term coverage.
+
+For a generic overview, the service collects only authorized ready passages in scope, ranks candidate sentences within each document by repeated content terms and length, and keeps representative verbatim excerpts from distinct chunks. These excerpts go through source ID, substring, instruction-pattern and grant checks. This path needs neither a model nor a similarity threshold. Ambiguous or incomplete selections abstain. The upload banner uses the job's document ID and the same polled state as the library.
+
+Regression verification used temporary synthetic documents. Both the topic and overview cases failed before the fix. Afterward, 14 SQLite tests passed and 13 PostgreSQL tests passed with the SQLite-specific drill skipped. The PostgreSQL restore verified 16 passages and vectors. Edge verified the selected ID in the streaming request, the transition to Ready, page citations, scoped abstention and a comparison across two documents. The lexical benchmark still returned all required citations for 20 of 35 answerable held-out questions. Natural language coverage remains limited.
+
 Retrieval scores words by frequency and document rarity. Hybrid mode adds normalized MiniLM vectors, using pgvector distance for PostgreSQL and exact dot products for SQLite. Reciprocal rank fusion and a deterministic coverage and similarity reranker promote distinct documents. The implementation reads eligible passages for each query. Cost grows with corpus size. Character chunks can exceed model token limits. A trained reranker, approximate index and retrieval by section remain experiments.
 
 [Run 1](evaluation.json) and [follow-up](evaluation-followup.json) use the [versioned synthetic fixture](../backend/eval_v1.json) and [generator](../backend/evaluate.py). Fifteen families produce 90 pages and 120 questions with 40 held out by family. Five held-out questions lack an answer. Rank and validation timings exclude model loading, embedding, database I/O and generation. Exact quotes measure provenance. They cannot establish whether a claim answers the question.

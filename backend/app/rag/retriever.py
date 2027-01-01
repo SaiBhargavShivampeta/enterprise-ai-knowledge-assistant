@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 from app.rag.ingestion import MODEL, encode
+from app.rag.query import interpret
 from app.store import allowed
 
 STOP = set(
@@ -16,7 +17,7 @@ def words(text):
 
 
 def rank(rows, question, vector=None, mode="rerank"):
-    terms = set(words(question))
+    terms = set(words(interpret(question)[1]))
     if not rows or not terms:
         return []
     tokens = [Counter(words(r["passage"])) for r in rows]
@@ -85,15 +86,89 @@ def rank(rows, question, vector=None, mode="rerank"):
     ]
 
 
+def overview_sources(rows, scope):
+    """Choose representative sentences per authorized document, keeping provenance."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["doc"], []).append(row)
+    # Never silently pick a different document or fill out a missing scope.
+    if (scope and set(scope) != groups.keys()) or (not scope and len(groups) != 1):
+        return []
+    if len(groups) > 5:
+        return []
+    sources = []
+    for key in dict.fromkeys(scope or groups):
+        group = groups[key]
+        frequencies = Counter()
+        candidates = []
+        for index, row in enumerate(group):
+            chunks = re.split(r"(?<=[.!?])\s+", row["passage"])
+            for i, sentence in enumerate(chunks):
+                # Overlapping chunks can start or end midway through a sentence.
+                if index and not i and row["page"] == group[index - 1]["page"]:
+                    continue
+                if len(row["passage"]) == 720 and not sentence.endswith(
+                    (".", "?", "!")
+                ):
+                    continue
+                tokens = set(words(sentence))
+                if len(tokens) >= 2 and 6 <= len(sentence) <= 450:
+                    frequencies.update(tokens)
+                    candidates.append((row, sentence, tokens))
+        if not candidates:
+            # Very short or unpunctuated documents can have no sentence boundaries.
+            row = group[0]
+            candidates = [(row, row["passage"], set(words(row["passage"])))]
+        candidates.sort(
+            key=lambda c: (
+                -sum(frequencies[w] for w in c[2]) / math.sqrt(max(1, len(c[2])))
+            )
+        )
+        used = set()
+        for row, sentence, tokens in candidates:
+            if row["ordinal"] in used or any(
+                s["excerpt"] == sentence and s["document_id"] == key for s in sources
+            ):
+                continue
+            if len(tokens) < 2:
+                continue
+            used.add(row["ordinal"])
+            sources.append(
+                dict(
+                    source_file=row["name"],
+                    document_id=key,
+                    page=row["page"],
+                    chunk_id=row["ordinal"],
+                    preview=row["passage"],
+                    excerpt=sentence,
+                    score=None,
+                    source_id=f"S{len(sources) + 1}",
+                )
+            )
+            if len(used) >= min(3, 5 // len(groups)):
+                break
+    return sources
+
+
 def search(db, user, request):
     where, args = allowed(user)
     scope = request.document_ids
     if scope:
         where += " AND d.id IN (" + ",".join("?" for _ in scope) + ")"
         args += tuple(scope)
+    overview, topic = interpret(request.question)
+    if overview:
+        with db.transaction() as q:
+            rows = q(
+                f"""SELECT c.doc,c.ordinal,c.page,c.passage,d.name
+                FROM chunks c JOIN docs d ON c.doc=d.id
+                WHERE d.state='ready' AND {where} ORDER BY d.id,c.ordinal""",
+                args,
+            )
+            return overview_sources(rows, scope)
     question = request.question
     if request.history and re.search(
-        r"\b(it|its|their|that|those|they)\b", question, re.I
+        r"\b(it|its|their|that|those|they)\b", topic, re.I
     ):
         prior = next(
             (h.content for h in reversed(request.history) if h.role == "user"), ""

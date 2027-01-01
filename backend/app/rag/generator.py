@@ -5,6 +5,7 @@ import re
 
 import httpx
 
+from app.rag.query import interpret
 from app.rag.retriever import words
 
 NOT_FOUND_MESSAGE = "I couldn't find that information in the uploaded documents."
@@ -14,8 +15,26 @@ def select(question, sources):
     """The model can only choose verbatim quotes. Never render raw output."""
     if not sources:
         return []
+    overview, topic = interpret(question)
+    if overview:
+        return [dict(id=s["source_id"], quote=s["excerpt"]) for s in sources]
     if os.getenv("ANSWER_MODE", "extract") == "extract":
-        return [dict(id=s["source_id"], quote=s["preview"]) for s in sources]
+        terms = set(words(topic))
+        choices = []
+        seen = set()
+        for source in sources:
+            sentences = re.split(r"(?<=[.!?])\s+", source["preview"])
+            matches = [
+                s
+                for s in sentences
+                if terms and terms.issubset(words(s)) and len(s) >= 6
+            ]
+            quote = matches[0] if matches else source["preview"]
+            key = (source.get("document_id"), quote)
+            if key not in seen:
+                seen.add(key)
+                choices.append(dict(id=source["source_id"], quote=quote))
+        return choices
     endpoint = (
         "http://host.docker.internal:11434"
         if os.getenv("CONTAINER_OLLAMA") == "1"
@@ -54,7 +73,8 @@ def validate(question, sources, choices):
     seen = set()
     cited = []
     lines = []
-    terms = set(words(question))
+    overview, topic = interpret(question)
+    terms = set(words(topic))
     # Require distinctive terms together. A shared topic can occur in many
     # unrelated documents. Multiple subjects may span separate quotes.
     comparing = bool(re.search(r"\b(compare|versus|vs)\b", question, re.I))
@@ -83,7 +103,10 @@ def validate(question, sources, choices):
         ):
             continue
         matched = terms.intersection(words(quote))
-        if len(matched) < minimum:
+        if overview:
+            if quote != evidence[sid].get("excerpt"):
+                continue
+        elif len(matched) < minimum:
             continue
         covered.update(matched)
         lines.append(f"“{quote}” [{sid}]")
