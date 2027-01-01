@@ -25,7 +25,8 @@ def select(question, sources):
         model="llama3.2",
         stream=False,
         format="json",
-        options=dict(temperature=0, num_predict=400),
+        options=dict(temperature=0, num_predict=400, num_ctx=2048, num_thread=2),
+        keep_alive="1m",
         messages=[
             dict(
                 role="system",
@@ -36,13 +37,13 @@ def select(question, sources):
                 content=json.dumps(
                     dict(
                         question=question,
-                        evidence={s["source_id"]: s["preview"] for s in sources},
+                        evidence={s["source_id"]: s["preview"] for s in sources[:3]},
                     )
                 ),
             ),
         ],
     )
-    with httpx.Client(timeout=60, trust_env=False) as client:
+    with httpx.Client(timeout=httpx.Timeout(110, connect=4), trust_env=False) as client:
         res = client.post(endpoint + "/api/chat", json=payload)
         res.raise_for_status()
         return json.loads(res.json()["message"]["content"]).get("quotes", [])

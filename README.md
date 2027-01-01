@@ -1,182 +1,73 @@
-# Enterprise AI Knowledge Assistant
+# Folio · Enterprise AI Knowledge Assistant
 
-An enterprise-grade Retrieval-Augmented Generation (RAG) application that enables users to upload PDF documents and ask natural language questions grounded in the uploaded content. The system combines semantic search, vector embeddings, and local LLM inference to provide accurate, context-aware responses with source citations.
+Folio is a local pilot for asking questions across access-controlled PDFs. It returns cited passages. It has local accounts and a private library for each contributor. Use synthetic documents until the shared-deployment gates in [implementation evidence](docs/implementation.md) pass.
 
----
+[Original audit](docs/enterprise-audit.md) · [Acceptance checklist](docs/roadmap-and-acceptance.md) · [Target design](docs/target-architecture.md) · [Verification results](docs/implementation.md)
 
-## Features
+## Start with Docker
 
-- Upload and index PDF documents
-- Semantic search using FAISS vector database
-- Retrieval-Augmented Generation (RAG)
-- Local LLM inference using Ollama (Llama 3.2)
-- Source citation with page references
-- Multi-document knowledge base
-- Conversation history support
-- Document management (upload/delete)
-- Backend metrics endpoint
-- REST API with FastAPI
-- React + TypeScript frontend
-- Docker support
+If this checkout already has the verification container on port 8000, use `docker compose -p folioverify exec workspace python -m app.store Research avery steward` to create your first account there. That project has its own private volume. Use `docker compose -p folioverify stop` before starting a different project on the same port.
 
----
+From the repository root in PowerShell, with Docker Desktop running, run the following commands. The second asks for a new password of at least 14 characters. Input is hidden.
 
-## Tech Stack
-
-### Backend
-- Python
-- FastAPI
-- LangChain
-- FAISS
-- Sentence Transformers
-- Ollama
-- Llama 3.2
-- PyPDF
-- Docker
-
-### Frontend
-- React
-- TypeScript
-- Vite
-- Axios
-- React Markdown
-
----
-
-## System Architecture
-
-```
-               Upload PDF
-                    │
-                    ▼
-            Document Ingestion
-                    │
-                    ▼
-          Text Chunking Pipeline
-                    │
-                    ▼
-      Sentence Transformer Embeddings
-                    │
-                    ▼
-          FAISS Vector Database
-                    │
-         User Question
-                    │
-                    ▼
-        Semantic Similarity Search
-                    │
-                    ▼
-         Retrieved Context + History
-                    │
-                    ▼
-           Ollama (Llama 3.2)
-                    │
-                    ▼
-      Answer + Source Citations
+```powershell
+docker compose up --build -d --wait
+docker compose exec workspace python -m app.store Research avery steward
 ```
 
----
+Visit [the local workspace](http://127.0.0.1:8000) and sign in as `avery`. Use a unique username for each account. For a second user run `docker compose exec workspace python -m app.store Research sam reader`. Sign out to switch accounts. Stop the service with `docker compose stop`. Start it again with `docker compose start`. The named volume holds the database.
 
-## Project Structure
+1. Make a one-page text PDF containing “The Helios archive retention period is 47 days.” Save it as Helios.pdf.
+2. Choose **Add PDF**. Open **Library**, wait for Ready and choose **Ask**.
+3. Ask “What is the Helios retention period?” Open S1 to check the page and highlighted passage.
+4. As the owner, grant Sam access from Library. Sign in as Sam to verify read access. Revoke the grant as Avery and repeat the search in a new session.
+5. Review **Activity**. For the repeatable automated version, run the browser check below.
 
-```
-enterprise-ai-knowledge-assistant/
+![Workspace with a cited answer](docs/workspace.png)
 
-backend/
-    app/
-        api/
-        core/
-        rag/
-        schemas/
+Docker serves a static build, SQLite, local keyword retrieval and extractive answers on loopback. The development server, model runtime and PostgreSQL are optional. The original PDFs and FAISS files are outside this database. No automatic import assigns old data to a new account. Confirm ownership and retention before uploading copies. Deletion in Folio removes the active database copy, including vectors. It cannot remove originals elsewhere, old indexes, previously delivered text or backups.
 
-frontend/
-    src/
+## Windows development
 
-docs/
+Use Python 3.13 and Node 24. Run from the root. If the ignored environment already exists, reuse it. Keep the local backend on loopback and access logging off. Run the account command once per new user.
 
-README.md
-docker-compose.yml
-```
-
----
-
-## REST API
-
-| Endpoint | Description |
-|----------|-------------|
-| GET /api/health | Health check |
-| GET /api/documents | List indexed documents |
-| POST /api/upload | Upload PDF |
-| DELETE /api/documents/{filename} | Delete document |
-| POST /api/chat | Ask questions |
-| GET /api/metrics | System metrics |
-
----
-
-## RAG Pipeline
-
-1. Upload PDF
-2. Extract document text
-3. Split into chunks
-4. Generate embeddings
-5. Store vectors in FAISS
-6. Retrieve top matching chunks
-7. Send retrieved context to Llama 3.2
-8. Return grounded response with citations
-
----
-
-## Running Locally
-
-### Backend
-
-```bash
-cd backend
-python -m uvicorn app.main:app --reload
+```powershell
+npm.cmd --prefix frontend ci --ignore-scripts
+npm.cmd --prefix frontend run build
+Set-Location backend
+python -m venv venv
+.\venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-test.txt
+.\venv\Scripts\python.exe -m app.store Research avery steward
+.\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --no-access-log --no-proxy-headers
 ```
 
-### Frontend
+Open the same local address. For UI editing run `npm.cmd --prefix frontend run dev` from a second terminal at the root. The Vite proxy forwards API calls locally. Stop development with Ctrl+C.
 
-```bash
-cd frontend
-npm install
-npm run dev
+### Optional local models
+
+From backend install `-r requirements-semantic.txt` in the same environment. Provision the approved MiniLM model in the local Hugging Face cache before starting. Runtime loads cached files only. Set `$env:SEARCH_MODE="hybrid"` before starting the API to embed **new** documents. Existing lexical records remain searchable. A deployment with embedded records needs that encoder for queries. Leave lexical mode enabled on memory-constrained hosts.
+
+Set `$env:ANSWER_MODE="ollama"` to use an already installed local `llama3.2` at 127.0.0.1:11434 to select quotes. Only selected exact excerpts are rendered. Default extract mode uses deterministic local selection. Model failure is reported to the client. No cloud fallback. Set `$env:ENABLE_AGENT="1"` for the experimental read workflow in [the implementation guide](docs/implementation.md).
+
+### PostgreSQL
+
+Use an empty dedicated database with pgvector installed by a database administrator. Supply its private PostgreSQL connection URI through the process environment variable `KNOWLEDGE_DB` via a local secret manager, for both account creation and service startup. Use a non-superuser account allowed to create tables in its own schema. Do not point this at an existing business database. No legacy tables need to be converted. The automated PostgreSQL check below provisions a disposable database with generated credentials and exercises a restore without touching the configured database.
+
+### Repeat the checks
+
+Run in backend with the environment above and the built frontend. The browser script uses installed Edge on Windows and writes synthetic screenshots under docs. The PostgreSQL test uses Docker. Evaluation with semantic search requires the optional dependencies and cached MiniLM. Run the performance test alone.
+
+```powershell
+.\venv\Scripts\python.exe -m pytest -q
+docker pull pgvector/pgvector:pg17
+.\venv\Scripts\python.exe check_postgres.py
+.\venv\Scripts\python.exe demo_check.py
+.\venv\Scripts\python.exe evaluate.py --semantic
+.\venv\Scripts\python.exe load_check.py
+npm.cmd --prefix ../frontend run lint
+npm.cmd --prefix ../frontend audit
 ```
 
----
+### Backup and restore
 
-## Docker
-
-```bash
-docker compose up --build
-```
-
----
-
-## Example Questions
-
-- Summarize this document.
-- What cloud technologies are mentioned?
-- Which machine learning frameworks are used?
-- What certifications are listed?
-- What experience does the candidate have with Azure?
-- Compare the uploaded documents.
-
----
-
-## Future Enhancements
-
-- Hybrid Search (BM25 + Vector Search)
-- Role-based Authentication
-- Streaming Responses
-- Multi-user Support
-- PostgreSQL Metadata Store
-- Cloud Deployment
-- Redis Caching
-- Evaluation Dashboard
-
----
-
-## Author
-
-Sai Bhargav Shivampeta
+For local SQLite, use `python recovery.py data/workspace.db backup.db` with the project interpreter. Restore separately with `python recovery.py backup.db restored.db`. Both destinations must be new. The tool uses SQLite's backup API, invalidates sessions and checks integrity and foreign keys. Protect backup files as sensitive data. A restored copy may include revoked access and deleted content. Reconcile grants and deletions against current records in isolation before switching the database path. No automatic switch is performed.
